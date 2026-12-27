@@ -14,8 +14,8 @@ on:
         default: true
         type: boolean
   schedule:
-    # Weekly check for new upstream Blood releases (skips if already built)
-    - cron: "0 6 * * 1"
+    # Daily check for new upstream Blood releases (skips in seconds if already built)
+    - cron: "0 6 * * *"
 
 permissions:
   contents: write
@@ -37,6 +37,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQ_VER: ${{ github.event.inputs.version || 'latest' }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ "$REQ_VER" = "latest" ] || [ -z "$REQ_VER" ]; then
@@ -48,17 +50,20 @@ jobs:
             esac
           fi
           case "$TAG" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "ERROR: Invalid Blood tag: $TAG" >&2; exit 1 ;;
+            ""|*..*|*[!A-Za-z0-9._-]*) echo "ERROR: Invalid Blood tag: $TAG" >&2; exit 1 ;;
           esac
+          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'; then
+            echo "ERROR: Invalid Blood tag: $TAG" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "$VER" >> "$GITHUB_OUTPUT"
           echo "Resolved upstream Blood release: $TAG"
 
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              echo "Release $TAG already exists in ${{ github.repository }}; skipping scheduled build."
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+              echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -67,10 +72,13 @@ jobs:
 
       - name: Install host Blood compiler
         if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh --version "${{ steps.ver.outputs.version }}"
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/${TAG}/tools/install/install.sh" -o install.sh
+          sh install.sh --version "$VER"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
@@ -95,14 +103,16 @@ jobs:
           echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "NDK_CC=$NDK_CC" >> "$GITHUB_ENV"
           mkdir -p "$GITHUB_WORKSPACE/shim" "$GITHUB_WORKSPACE/release/apps" "$GITHUB_WORKSPACE/meta"
-          "$NDK_CC" -O2 -Wall -Wextra -fPIC -c "$GITHUB_WORKSPACE/android-api28-compat.c" \
+          "$NDK_CC" -O2 -Wall -Wextra -Werror -fPIC -c "$GITHUB_WORKSPACE/android-api28-compat.c" \
             -o "$GITHUB_WORKSPACE/shim/compat.o"
           cat <<WRAP > "$GITHUB_WORKSPACE/shim/clang"
           #!/bin/sh
           for arg in "\$@"; do
-            if [ "\$arg" = "-c" ]; then
-              exec "$NDK_CC" "\$@"
-            fi
+            case "\$arg" in
+              -c|-S|-E|-M|-MM|--version)
+                exec "$NDK_CC" "\$@"
+                ;;
+            esac
           done
           exec "$NDK_CC" "\$@" "$GITHUB_WORKSPACE/shim/compat.o" \
             -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat \
@@ -113,9 +123,11 @@ jobs:
 
       - name: Clone unmodified anomalyco/blood
         if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "${{ steps.ver.outputs.tag }}" \
+          git clone --depth 1 --branch "$TAG" \
             https://github.com/anomalyco/blood.git "$GITHUB_WORKSPACE/blood-src"
 
       - name: Cross-compile Blood compiler (blood-android-arm64)
@@ -182,6 +194,17 @@ jobs:
           echo "Discovered apps:"
           cat "$GITHUB_WORKSPACE/meta/apps-list.tsv"
 
+          verify_android_elf() {
+            bin="$1"
+            [ -f "$bin" ] || return 1
+            file "$bin" | grep -qi "ARM aarch64" || return 1
+            readelf -l "$bin" | grep -q "/system/bin/linker64" || return 1
+            if readelf -d "$bin" | grep -i NEEDED | grep -qE "libc\.so\.6|ld-linux"; then
+              return 1
+            fi
+            return 0
+          }
+
           cd "$SRC"
           while IFS="$(printf '\t')" read -r app entry; do
             [ -n "$app" ] || continue
@@ -202,13 +225,16 @@ jobs:
               fi
             fi
 
-            if [ -n "$mode" ] && [ -f "$out" ] && file "$out" | grep -qi "ARM aarch64"; then
+            if [ -n "$mode" ] && verify_android_elf "$out"; then
               sz="$(ls -lh "$out" | awk '{print $5}')"
               printf '%s\t%s\t%s\t%s\n' "$app" "$entry" "$mode" "$sz" >> "$BUILT_TSV"
               echo "OK: $app ($mode, $sz)"
             else
               rm -f "$out"
-              reason="$(grep -hiE 'error:|undefined symbol|cannot find|failed|unsupported' "$LOGS/$app.pure.log" "$LOGS/$app.shim.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
+              reason="$(grep -hiE 'undefined symbol' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
+              if [ -z "$reason" ]; then
+                reason="$(grep -hiE 'error:|cannot find|failed|unsupported' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
+              fi
               [ -n "$reason" ] || reason="build failed (see workflow log)"
               printf '%s\t%s\t%s\n' "$app" "$entry" "$reason" >> "$SKIPPED_TSV"
               echo "SKIP: $app — $reason"
@@ -219,16 +245,17 @@ jobs:
 
       - name: Package std-src, extras, apps archive, and checksums
         if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}"
           SRC="$GITHUB_WORKSPACE/blood-src"
           REL="$GITHUB_WORKSPACE/release"
 
           # 1. std-src bundle (~5 MB) so Termux users can seal std-store locally on-phone
           STD_STAGE="$GITHUB_WORKSPACE/std-stage"
           mkdir -p "$STD_STAGE"
-          cp -r "$SRC/std" "$STD_STAGE/std"
+          cp -R "$SRC/std" "$STD_STAGE/std"
           cp "$SRC/package.blood" "$STD_STAGE/package.blood"
           printf 'Workspace { members: ["std"] }\n' > "$STD_STAGE/workspace.blood"
           tar czf "$REL/blood-std-src-${TAG}.tar.gz" -C "$STD_STAGE" std package.blood workspace.blood
@@ -238,7 +265,7 @@ jobs:
           EXT_STAGE="$GITHUB_WORKSPACE/extras-stage"
           mkdir -p "$EXT_STAGE/share/migrations"
           if [ -d "$SRC/skills/blood" ]; then
-            cp -r "$SRC/skills/blood" "$EXT_STAGE/share/skill"
+            cp -R "$SRC/skills/blood" "$EXT_STAGE/share/skill"
           fi
           for f in UPGRADE.md api-diff.txt; do
             curl -fsSL "https://github.com/anomalyco/blood/releases/download/${TAG}/${f}" \
@@ -271,10 +298,11 @@ jobs:
 
       - name: Generate Release notes
         if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}"
-          REPO="${{ github.repository }}"
           BUILT_TSV="$GITHUB_WORKSPACE/meta/built-apps.tsv"
           SKIPPED_TSV="$GITHUB_WORKSPACE/meta/skipped-apps.tsv"
           COMP_SIZE="$(ls -lh "$GITHUB_WORKSPACE/upload/blood-android-arm64" | awk '{print $5}')"
@@ -347,10 +375,10 @@ jobs:
         if: steps.ver.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true)
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}"
-          REPO="${{ github.repository }}"
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$REPO" --clobber "$GITHUB_WORKSPACE"/upload/*
             gh release edit "$TAG" --repo "$REPO" \

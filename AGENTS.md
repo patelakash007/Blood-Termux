@@ -12,7 +12,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 | Path | Purpose |
 |---|---|
 | `android-api28-compat.c` | Single-file Bionic API 28 + Termux shim linked into `blood-android-arm64` (and used as a fallback for apps that need it) |
-| `.github/workflows/build-android.yml` | Weekly + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
+| `.github/workflows/build-android.yml` | Daily + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
 | `install.sh` | POSIX Termux installer with SHA-256 verification, atomic compiler/std-store swap, and optional prebuilt app install |
 | `README.md` | User-facing documentation (keep calm, plain-English, and easy to scan for Termux users) |
 | `LICENSE` | MIT License for this repo's scripts and shim |
@@ -30,16 +30,18 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 3. **Keep `android-api28-compat.c` warning-free.** Verify with `clang -O2 -Wall -Wextra -Werror -fPIC -c android-api28-compat.c -o /dev/null` (or a temp `.o` file).
 4. **Keep `install.sh` POSIX `sh`, fail-closed, and safe:**
    - Validate `SHA256SUMS.txt` before replacing any live files.
-   - Stage the new compiler (`blood-android-arm64.new`) and seal `std-store.new` **before** swapping over the live install, keeping `.bak` of the previous compiler.
-   - Bake the resolved `BLOOD_HOME` into `$BIN_DIR/blood` so custom install directories keep working without env vars.
-   - Keep `share/` flat (`share/skill/`, `share/migrations/`, licenses directly under `share/`).
-   - Keep `--skip-seal --app <name>` / `--skip-seal --apps` fast (skip re-downloading the compiler when already installed and `--update` is not passed).
-   - Guard user-supplied app names and tags against path traversal.
+   - Stage `blood-android-arm64.new`, `std-store.new`, and `share.new` **before** swapping over the live install; back up and swap the compiler before removing `std-store.old`, swap `share/` via `share.old`, and remove `.new` staging paths on failure.
+   - Single-quote the baked `BLOOD_HOME` in `$BIN_DIR/blood` so special characters and spaces are never interpreted by the shell.
+   - Keep `share/` flat (`share/skill/`, `share/migrations/`, licenses directly under `share/`), and use POSIX `cp -R` (not `cp -r`).
+   - Keep `--skip-seal --app <name>` / `--skip-seal --apps` fast (skip re-downloading the compiler and requiring `clang` when already installed and `--update` is not passed).
+   - Validate `TAG` strictly (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$`, rejecting `..`, `/`, and shell metacharacters) and guard app names against path traversal.
    - Always check `sh -n install.sh`.
 5. **Keep `.github/workflows/build-android.yml` resilient:**
-   - Verify the built compiler is an ARM `aarch64` ELF using `/system/bin/linker64` with no `libc.so.6` / `ld-linux` dependency.
+   - Pass `steps.ver.outputs.*` through `env:` (never direct `${{ ... }}` interpolation in `run:`) and validate `TAG` strictly.
+   - Verify the compiler **and every built app** are ARM `aarch64` ELFs using `/system/bin/linker64` with no `libc.so.6` / `ld-linux` dependency.
    - Discover `apps/*` dynamically from `entry:` in each `package.blood` (e.g. `bsqlite` → `bsqlitecli.main`).
-   - Build each app independently (`pure` first, `shim` fallback); log skipped apps with `grep -h` (no runner absolute paths).
+   - Build each app independently (`pure` first, `shim` fallback); log skipped apps with `grep -h` (preferring `undefined symbol` lines, no runner absolute paths).
+   - Pin the upstream host `install.sh` download to the resolved tag `$TAG`, and skip linking `compat.o` in `shim/clang` for `-c`/`-S`/`-E`/`-M`/`-MM`/`--version`.
    - Always package `blood-std-src-$TAG.tar.gz` (`std/`, `package.blood`, minimal `workspace.blood`), `blood-extras-$TAG.tar.gz`, `blood-apps-$TAG-android-arm64.tar.gz`, individual app binaries, and `SHA256SUMS.txt`.
    - Validate YAML syntax after edits.
 6. **Keep `README.md` welcoming and concise.** Avoid hype or defensive taglines; write clearly for Termux users who may be new to Blood.

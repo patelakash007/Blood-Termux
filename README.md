@@ -23,7 +23,7 @@ pkg install clang
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh
 ```
 
-This downloads the latest release, verifies every file with `SHA256SUMS.txt`, builds Blood's local standard library store (`std-store/`) on your phone (~1–2 minutes), and places a `blood` launcher in `~/.local/bin/blood`.
+This downloads the latest release, verifies every file with `SHA256SUMS.txt`, builds Blood's local standard library store (`std-store/`, ~200 MB on disk) on your phone (~1–2 minutes), and places a `blood` launcher in `~/.local/bin/blood`.
 
 If Termux says `blood: command not found`, add `~/.local/bin` to your `PATH` and restart Termux (or run `source ~/.bashrc`):
 
@@ -94,7 +94,7 @@ blood build --release --target android-arm64 -o hello
 
 Official Linux builds of Blood target glibc and fail their self-hash check when launched through `glibc-runner` ([`anomalyco/blood#6643`](https://github.com/anomalyco/blood/issues/6643)).
 
-Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) compiles unmodified upstream releases with the Android NDK (API 28) and links a small 160-line C compatibility shim ([`android-api28-compat.c`](android-api28-compat.c)) to smooth over four Android/Termux differences:
+Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) compiles unmodified upstream releases with the Android NDK (API 28) and links a small C compatibility shim ([`android-api28-compat.c`](android-api28-compat.c)) to smooth over four Android/Termux differences:
 
 | Difference | What the shim does |
 |---|---|
@@ -109,8 +109,9 @@ Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`]
 
 ## Builds & Maintenance
 
-- **Weekly schedule:** checks every Monday at `06:00 UTC` and builds automatically when a new `anomalyco/blood` release is available.
+- **Daily schedule:** checks every day at `06:00 UTC` and builds automatically when a new `anomalyco/blood` release is available.
 - **Manual run:** open **Actions → Build Blood for Android/Termux → Run workflow** and enter `latest` or a specific tag (for example `v0.0.25`).
+- **Installer overrides:** `install.sh` honors `BLOOD_HOME`, `BLOOD_BIN_DIR`, `BLOOD_JOBS`, and `BLOOD_TERMUX_REPO`.
 
 ---
 

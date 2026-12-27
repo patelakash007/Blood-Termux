@@ -30,6 +30,18 @@ Usage: install.sh [options]
 EOF
 }
 
+is_valid_tag() {
+  tag="$1"
+  case "$tag" in
+    ""|*..*|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'
+}
+
+sh_single_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
@@ -74,7 +86,7 @@ done
 
 if [ -n "$SINGLE_APP" ]; then
   case "$SINGLE_APP" in
-    *[!A-Za-z0-9._-]*|""|"."|"..") die "Invalid app name: $SINGLE_APP" ;;
+    *[!A-Za-z0-9._-]*|""|"."|".."|*..*) die "Invalid app name: $SINGLE_APP" ;;
   esac
 fi
 
@@ -91,18 +103,29 @@ for cmd in curl tar sha256sum; do
   command -v "$cmd" >/dev/null 2>&1 || die "Missing required tool: $cmd"
 done
 
-if ! command -v clang >/dev/null 2>&1; then
+APPS_ONLY=0
+if [ "$SKIP_SEAL" -eq 1 ] && [ "$DO_UPDATE" -eq 0 ] && [ -x "$BLOOD_HOME/blood-android-arm64" ]; then
+  if [ "$INSTALL_APPS" -eq 1 ] || [ -n "$SINGLE_APP" ]; then
+    APPS_ONLY=1
+  fi
+fi
+
+if [ "$APPS_ONLY" -eq 0 ] && ! command -v clang >/dev/null 2>&1; then
   die "clang is required. Run: pkg install clang"
 fi
 
 if [ "$VERSION" = "latest" ]; then
+  TAG=""
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
-  else
-    TAG=""
   fi
   if [ -z "$TAG" ]; then
-    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
+  if [ -z "$TAG" ]; then
+    # Fallback that avoids unauthenticated REST API rate limits (common on mobile CGNAT)
+    LOC="$(curl -fsSI "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
+    TAG="${LOC##*/}"
   fi
   [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
 else
@@ -112,16 +135,20 @@ else
   esac
 fi
 
-case "$TAG" in
-  v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) die "Invalid release tag: $TAG" ;;
-esac
+is_valid_tag "$TAG" || die "Invalid release tag: $TAG"
 
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 WORK_BASE="${TMPDIR:-$HOME/.cache}"
 mkdir -p "$WORK_BASE"
 TMP="$(mktemp -d "$WORK_BASE/blood-termux.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+STAGE_CLEANUP=0
+cleanup() {
+  rm -rf "$TMP"
+  if [ "$STAGE_CLEANUP" -eq 1 ]; then
+    rm -rf "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/share.new"
+  fi
+}
+trap cleanup EXIT INT TERM
 
 say "Installing Blood ${TAG} for native Termux (android-arm64)..."
 
@@ -142,16 +169,10 @@ verify_sha256() {
 
 download "SHA256SUMS.txt"
 
-APPS_ONLY=0
-if [ "$SKIP_SEAL" -eq 1 ] && [ "$DO_UPDATE" -eq 0 ] && [ -x "$BLOOD_HOME/blood-android-arm64" ]; then
-  if [ "$INSTALL_APPS" -eq 1 ] || [ -n "$SINGLE_APP" ]; then
-    APPS_ONLY=1
-  fi
-fi
-
 mkdir -p "$BLOOD_HOME" "$BIN_DIR"
 
 if [ "$APPS_ONLY" -eq 0 ]; then
+  STAGE_CLEANUP=1
   download "blood-android-arm64"
   verify_sha256 "blood-android-arm64"
 
@@ -168,8 +189,9 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     EXTRAS_NAME=""
   fi
 
-  # Stage the new compiler and seal std-store before replacing the live install.
+  # Stage the new compiler and seal std-store before modifying the live install.
   chmod 755 "$TMP/blood-android-arm64"
+  rm -f "$BLOOD_HOME/blood-android-arm64.new"
   mv -f "$TMP/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.new"
 
   if [ "$SKIP_SEAL" -eq 0 ]; then
@@ -182,6 +204,27 @@ if [ "$APPS_ONLY" -eq 0 ]; then
       BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="$(command -v clang)" \
         "$BLOOD_HOME/blood-android-arm64.new" build --std-store "$BLOOD_HOME/std-store.new"
     )
+  fi
+
+  if [ -n "$EXTRAS_NAME" ]; then
+    rm -rf "$BLOOD_HOME/share.new" "$TMP/extras"
+    mkdir -p "$BLOOD_HOME/share.new" "$TMP/extras"
+    tar xzf "$TMP/$EXTRAS_NAME" -C "$TMP/extras"
+    if [ -d "$TMP/extras/share" ]; then
+      cp -R "$TMP/extras/share/." "$BLOOD_HOME/share.new/"
+    fi
+    for f in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
+      [ -f "$TMP/extras/$f" ] && cp "$TMP/extras/$f" "$BLOOD_HOME/share.new/$f"
+    done
+  fi
+
+  # Back up and replace compiler first, then swap std-store and share via .old.
+  if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
+    cp -f "$BLOOD_HOME/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.bak"
+  fi
+  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
+
+  if [ "$SKIP_SEAL" -eq 0 ]; then
     rm -rf "$BLOOD_HOME/std-store.old"
     if [ -d "$BLOOD_HOME/std-store" ]; then
       mv "$BLOOD_HOME/std-store" "$BLOOD_HOME/std-store.old"
@@ -190,29 +233,23 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     rm -rf "$BLOOD_HOME/std-store.old"
   fi
 
-  if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
-    cp -f "$BLOOD_HOME/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.bak"
-  fi
-  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
-
   if [ -n "$EXTRAS_NAME" ]; then
-    rm -rf "$BLOOD_HOME/share.new" "$TMP/extras"
-    mkdir -p "$BLOOD_HOME/share.new" "$TMP/extras"
-    tar xzf "$TMP/$EXTRAS_NAME" -C "$TMP/extras"
-    if [ -d "$TMP/extras/share" ]; then
-      cp -r "$TMP/extras/share/." "$BLOOD_HOME/share.new/"
+    rm -rf "$BLOOD_HOME/share.old"
+    if [ -d "$BLOOD_HOME/share" ]; then
+      mv "$BLOOD_HOME/share" "$BLOOD_HOME/share.old"
     fi
-    for f in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
-      [ -f "$TMP/extras/$f" ] && cp "$TMP/extras/$f" "$BLOOD_HOME/share.new/$f"
-    done
-    rm -rf "$BLOOD_HOME/share"
     mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
+    rm -rf "$BLOOD_HOME/share.old"
   fi
 
+  STAGE_CLEANUP=0
+
+  QUOTED_BLOOD_HOME="$(sh_single_quote "$BLOOD_HOME")"
   cat > "$BIN_DIR/blood" <<EOF
 #!/usr/bin/env sh
 set -eu
-BLOOD_HOME="\${BLOOD_HOME:-${BLOOD_HOME}}"
+DEFAULT_BLOOD_HOME=${QUOTED_BLOOD_HOME}
+BLOOD_HOME="\${BLOOD_HOME:-\$DEFAULT_BLOOD_HOME}"
 export BLOOD_STD_STORE="\${BLOOD_STD_STORE:-\$BLOOD_HOME/std-store}"
 if [ -z "\${BLOOD_CC:-}" ] && command -v clang >/dev/null 2>&1; then
   export BLOOD_CC="\$(command -v clang)"
@@ -257,6 +294,9 @@ else
   fi
   if [ -d "$BLOOD_HOME/share/skill" ]; then
     say "Version-matched AI skill saved at: ${BLOOD_HOME}/share/skill"
+  fi
+  if [ "$SKIP_SEAL" -eq 1 ] && [ ! -d "$BLOOD_HOME/std-store" ]; then
+    say "Note: std-store is not sealed yet at ${BLOOD_HOME}/std-store (run without --skip-seal)."
   fi
 fi
 
