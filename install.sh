@@ -12,6 +12,7 @@ VERSION="latest"
 INSTALL_APPS=0
 SINGLE_APP=""
 SKIP_SEAL=0
+DO_UPDATE=0
 
 say() { printf '%s\n' "$*"; }
 err() { printf 'blood-termux: %s\n' "$*" >&2; }
@@ -41,6 +42,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --update)
+      DO_UPDATE=1
       shift
       ;;
     --apps)
@@ -139,64 +141,75 @@ verify_sha256() {
 }
 
 download "SHA256SUMS.txt"
-download "blood-android-arm64"
-verify_sha256 "blood-android-arm64"
 
-if [ "$SKIP_SEAL" -eq 0 ]; then
-  download "blood-std-src-${TAG}.tar.gz"
-  verify_sha256 "blood-std-src-${TAG}.tar.gz"
-fi
-
-EXTRAS_NAME="blood-extras-${TAG}.tar.gz"
-if awk -v f="$EXTRAS_NAME" '$2 == f || $2 == "*" f { found=1 } END { exit !found }' "$TMP/SHA256SUMS.txt"; then
-  download "$EXTRAS_NAME"
-  verify_sha256 "$EXTRAS_NAME"
-else
-  EXTRAS_NAME=""
+APPS_ONLY=0
+if [ "$SKIP_SEAL" -eq 1 ] && [ "$DO_UPDATE" -eq 0 ] && [ -x "$BLOOD_HOME/blood-android-arm64" ]; then
+  if [ "$INSTALL_APPS" -eq 1 ] || [ -n "$SINGLE_APP" ]; then
+    APPS_ONLY=1
+  fi
 fi
 
 mkdir -p "$BLOOD_HOME" "$BIN_DIR"
 
-if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
-  cp -f "$BLOOD_HOME/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.bak"
-fi
+if [ "$APPS_ONLY" -eq 0 ]; then
+  download "blood-android-arm64"
+  verify_sha256 "blood-android-arm64"
 
-chmod 755 "$TMP/blood-android-arm64"
-mv -f "$TMP/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64"
-
-if [ -n "$EXTRAS_NAME" ]; then
-  rm -rf "$BLOOD_HOME/share.new" "$TMP/extras"
-  mkdir -p "$BLOOD_HOME/share.new" "$TMP/extras"
-  tar xzf "$TMP/$EXTRAS_NAME" -C "$TMP/extras"
-  if [ -d "$TMP/extras/share" ]; then
-    cp -r "$TMP/extras/share/." "$BLOOD_HOME/share.new/"
+  if [ "$SKIP_SEAL" -eq 0 ]; then
+    download "blood-std-src-${TAG}.tar.gz"
+    verify_sha256 "blood-std-src-${TAG}.tar.gz"
   fi
-  for f in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
-    [ -f "$TMP/extras/$f" ] && cp "$TMP/extras/$f" "$BLOOD_HOME/share.new/$f"
-  done
-  rm -rf "$BLOOD_HOME/share"
-  mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
-fi
 
-if [ "$SKIP_SEAL" -eq 0 ]; then
-  say "Sealing std-store locally on your phone (takes ~1-2 min)..."
-  mkdir -p "$TMP/std-src"
-  tar xzf "$TMP/blood-std-src-${TAG}.tar.gz" -C "$TMP/std-src"
-  rm -rf "$BLOOD_HOME/std-store.new"
-  (
-    cd "$TMP/std-src"
-    BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="$(command -v clang)" \
-      "$BLOOD_HOME/blood-android-arm64" build --std-store "$BLOOD_HOME/std-store.new"
-  )
-  rm -rf "$BLOOD_HOME/std-store.old"
-  if [ -d "$BLOOD_HOME/std-store" ]; then
-    mv "$BLOOD_HOME/std-store" "$BLOOD_HOME/std-store.old"
+  EXTRAS_NAME="blood-extras-${TAG}.tar.gz"
+  if awk -v f="$EXTRAS_NAME" '$2 == f || $2 == "*" f { found=1 } END { exit !found }' "$TMP/SHA256SUMS.txt"; then
+    download "$EXTRAS_NAME"
+    verify_sha256 "$EXTRAS_NAME"
+  else
+    EXTRAS_NAME=""
   fi
-  mv "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/std-store"
-  rm -rf "$BLOOD_HOME/std-store.old"
-fi
 
-cat > "$BIN_DIR/blood" <<EOF
+  # Stage the new compiler and seal std-store before replacing the live install.
+  chmod 755 "$TMP/blood-android-arm64"
+  mv -f "$TMP/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.new"
+
+  if [ "$SKIP_SEAL" -eq 0 ]; then
+    say "Sealing std-store locally on your phone (takes ~1-2 min)..."
+    mkdir -p "$TMP/std-src"
+    tar xzf "$TMP/blood-std-src-${TAG}.tar.gz" -C "$TMP/std-src"
+    rm -rf "$BLOOD_HOME/std-store.new"
+    (
+      cd "$TMP/std-src"
+      BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="$(command -v clang)" \
+        "$BLOOD_HOME/blood-android-arm64.new" build --std-store "$BLOOD_HOME/std-store.new"
+    )
+    rm -rf "$BLOOD_HOME/std-store.old"
+    if [ -d "$BLOOD_HOME/std-store" ]; then
+      mv "$BLOOD_HOME/std-store" "$BLOOD_HOME/std-store.old"
+    fi
+    mv "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/std-store"
+    rm -rf "$BLOOD_HOME/std-store.old"
+  fi
+
+  if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
+    cp -f "$BLOOD_HOME/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.bak"
+  fi
+  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
+
+  if [ -n "$EXTRAS_NAME" ]; then
+    rm -rf "$BLOOD_HOME/share.new" "$TMP/extras"
+    mkdir -p "$BLOOD_HOME/share.new" "$TMP/extras"
+    tar xzf "$TMP/$EXTRAS_NAME" -C "$TMP/extras"
+    if [ -d "$TMP/extras/share" ]; then
+      cp -r "$TMP/extras/share/." "$BLOOD_HOME/share.new/"
+    fi
+    for f in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
+      [ -f "$TMP/extras/$f" ] && cp "$TMP/extras/$f" "$BLOOD_HOME/share.new/$f"
+    done
+    rm -rf "$BLOOD_HOME/share"
+    mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
+  fi
+
+  cat > "$BIN_DIR/blood" <<EOF
 #!/usr/bin/env sh
 set -eu
 BLOOD_HOME="\${BLOOD_HOME:-${BLOOD_HOME}}"
@@ -209,7 +222,8 @@ if [ -z "\${BLOOD_WASM_LD:-}" ] && command -v wasm-ld >/dev/null 2>&1; then
 fi
 exec "\$BLOOD_HOME/blood-android-arm64" "\$@"
 EOF
-chmod 755 "$BIN_DIR/blood"
+  chmod 755 "$BIN_DIR/blood"
+fi
 
 if [ "$INSTALL_APPS" -eq 1 ]; then
   APPS_TAR="blood-apps-${TAG}-android-arm64.tar.gz"
@@ -232,11 +246,18 @@ elif [ -n "$SINGLE_APP" ]; then
 fi
 
 say ""
-say "Done! Installed:"
-"$BIN_DIR/blood" --version
-
-if [ -d "$BLOOD_HOME/share/skill" ]; then
-  say "Version-matched AI skill saved at: ${BLOOD_HOME}/share/skill"
+if [ "$APPS_ONLY" -eq 1 ]; then
+  say "Done!"
+else
+  say "Done! Installed:"
+  if [ -x "$BIN_DIR/blood" ]; then
+    "$BIN_DIR/blood" --version
+  else
+    "$BLOOD_HOME/blood-android-arm64" --version
+  fi
+  if [ -d "$BLOOD_HOME/share/skill" ]; then
+    say "Version-matched AI skill saved at: ${BLOOD_HOME}/share/skill"
+  fi
 fi
 
 case ":${PATH}:" in
