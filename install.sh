@@ -1,0 +1,243 @@
+#!/usr/bin/env sh
+# Native Android/Termux installer for Blood (patelakash007/Blood-Termux).
+# Installs unmodified anomalyco/blood cross-compiled for android-arm64,
+# verifies SHA-256 checksums, seals std-store on-phone, and optionally
+# installs prebuilt CLI apps from anomalyco/blood/apps/.
+set -eu
+
+REPO="${BLOOD_TERMUX_REPO:-patelakash007/Blood-Termux}"
+BLOOD_HOME="${BLOOD_HOME:-$HOME/.local/blood}"
+BIN_DIR="${BLOOD_BIN_DIR:-$HOME/.local/bin}"
+VERSION="latest"
+INSTALL_APPS=0
+SINGLE_APP=""
+SKIP_SEAL=0
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'blood-termux: %s\n' "$*" >&2; }
+die() { err "$*"; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [options]
+  --version TAG   Install exact release tag (e.g. v0.0.25; default: latest)
+  --update        Alias for installing the latest release (keeps .bak backup)
+  --apps          Also install all prebuilt ready-made apps into ~/.local/bin
+  --app NAME      Also install a single prebuilt app (e.g. --app bgrep)
+  --skip-seal     Skip sealing std-store locally (only if already sealed)
+  -h, --help      Show this help
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "--version needs a tag (e.g. v0.0.25)"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      shift
+      ;;
+    --update)
+      shift
+      ;;
+    --apps)
+      INSTALL_APPS=1
+      shift
+      ;;
+    --app)
+      [ "$#" -ge 2 ] || die "--app needs a name (e.g. bgrep)"
+      SINGLE_APP="$2"
+      shift 2
+      ;;
+    --app=*)
+      SINGLE_APP="${1#--app=}"
+      shift
+      ;;
+    --skip-seal)
+      SKIP_SEAL=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "Unknown option: $1 (try --help)"
+      ;;
+  esac
+done
+
+if [ -n "$SINGLE_APP" ]; then
+  case "$SINGLE_APP" in
+    *[!A-Za-z0-9._-]*|""|"."|"..") die "Invalid app name: $SINGLE_APP" ;;
+  esac
+fi
+
+if [ "$INSTALL_APPS" -eq 1 ] && [ -n "$SINGLE_APP" ]; then
+  die "Use either --apps or --app NAME, not both."
+fi
+
+case "$(uname -m)" in
+  aarch64|arm64) ;;
+  *) die "This installer is for arm64/aarch64 Android devices (detected: $(uname -m))." ;;
+esac
+
+for cmd in curl tar sha256sum; do
+  command -v "$cmd" >/dev/null 2>&1 || die "Missing required tool: $cmd"
+done
+
+if ! command -v clang >/dev/null 2>&1; then
+  die "clang is required. Run: pkg install clang"
+fi
+
+if [ "$VERSION" = "latest" ]; then
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+  else
+    TAG=""
+  fi
+  if [ -z "$TAG" ]; then
+    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  fi
+  [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
+else
+  case "$VERSION" in
+    v*) TAG="$VERSION" ;;
+    *) TAG="v$VERSION" ;;
+  esac
+fi
+
+case "$TAG" in
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *) die "Invalid release tag: $TAG" ;;
+esac
+
+BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+WORK_BASE="${TMPDIR:-$HOME/.cache}"
+mkdir -p "$WORK_BASE"
+TMP="$(mktemp -d "$WORK_BASE/blood-termux.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+say "Installing Blood ${TAG} for native Termux (android-arm64)..."
+
+download() {
+  name="$1"
+  say "  Downloading ${name}..."
+  curl -fsSL --retry 3 --connect-timeout 20 -o "$TMP/$name" "${BASE_URL}/${name}" \
+    || die "Failed to download ${name} from ${BASE_URL}/${name}"
+}
+
+verify_sha256() {
+  name="$1"
+  expected="$(awk -v f="$name" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS.txt")"
+  [ -n "$expected" ] || die "Missing checksum for ${name} in SHA256SUMS.txt"
+  actual="$(sha256sum "$TMP/$name" | awk '{ print $1 }')"
+  [ "$expected" = "$actual" ] || die "SHA-256 mismatch for ${name}! Expected ${expected}, got ${actual}"
+}
+
+download "SHA256SUMS.txt"
+download "blood-android-arm64"
+verify_sha256 "blood-android-arm64"
+
+if [ "$SKIP_SEAL" -eq 0 ]; then
+  download "blood-std-src-${TAG}.tar.gz"
+  verify_sha256 "blood-std-src-${TAG}.tar.gz"
+fi
+
+EXTRAS_NAME="blood-extras-${TAG}.tar.gz"
+if awk -v f="$EXTRAS_NAME" '$2 == f || $2 == "*" f { found=1 } END { exit !found }' "$TMP/SHA256SUMS.txt"; then
+  download "$EXTRAS_NAME"
+  verify_sha256 "$EXTRAS_NAME"
+else
+  EXTRAS_NAME=""
+fi
+
+mkdir -p "$BLOOD_HOME" "$BIN_DIR"
+
+if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
+  cp -f "$BLOOD_HOME/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.bak"
+fi
+
+chmod 755 "$TMP/blood-android-arm64"
+mv -f "$TMP/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64"
+
+if [ -n "$EXTRAS_NAME" ]; then
+  rm -rf "$BLOOD_HOME/share.new"
+  mkdir -p "$BLOOD_HOME/share.new"
+  tar xzf "$TMP/$EXTRAS_NAME" -C "$BLOOD_HOME/share.new"
+  rm -rf "$BLOOD_HOME/share"
+  mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
+fi
+
+if [ "$SKIP_SEAL" -eq 0 ]; then
+  say "Sealing std-store locally on your phone (takes ~1-2 min)..."
+  mkdir -p "$TMP/std-src"
+  tar xzf "$TMP/blood-std-src-${TAG}.tar.gz" -C "$TMP/std-src"
+  rm -rf "$BLOOD_HOME/std-store.new"
+  (
+    cd "$TMP/std-src"
+    BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="$(command -v clang)" \
+      "$BLOOD_HOME/blood-android-arm64" build --std-store "$BLOOD_HOME/std-store.new"
+  )
+  rm -rf "$BLOOD_HOME/std-store.old"
+  if [ -d "$BLOOD_HOME/std-store" ]; then
+    mv "$BLOOD_HOME/std-store" "$BLOOD_HOME/std-store.old"
+  fi
+  mv "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/std-store"
+  rm -rf "$BLOOD_HOME/std-store.old"
+fi
+
+cat > "$BIN_DIR/blood" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+BLOOD_HOME="${BLOOD_HOME:-$HOME/.local/blood}"
+export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$BLOOD_HOME/std-store}"
+if [ -z "${BLOOD_CC:-}" ] && command -v clang >/dev/null 2>&1; then
+  export BLOOD_CC="$(command -v clang)"
+fi
+if [ -z "${BLOOD_WASM_LD:-}" ] && command -v wasm-ld >/dev/null 2>&1; then
+  export BLOOD_WASM_LD="$(command -v wasm-ld)"
+fi
+exec "$BLOOD_HOME/blood-android-arm64" "$@"
+EOF
+chmod 755 "$BIN_DIR/blood"
+
+if [ "$INSTALL_APPS" -eq 1 ]; then
+  APPS_TAR="blood-apps-${TAG}-android-arm64.tar.gz"
+  download "$APPS_TAR"
+  verify_sha256 "$APPS_TAR"
+  mkdir -p "$TMP/apps"
+  tar xzf "$TMP/$APPS_TAR" -C "$TMP/apps"
+  for bin in "$TMP/apps/"*; do
+    [ -f "$bin" ] || continue
+    chmod 755 "$bin"
+    mv -f "$bin" "$BIN_DIR/$(basename "$bin")"
+  done
+  say "Installed prebuilt apps into ${BIN_DIR}."
+elif [ -n "$SINGLE_APP" ]; then
+  download "$SINGLE_APP"
+  verify_sha256 "$SINGLE_APP"
+  chmod 755 "$TMP/$SINGLE_APP"
+  mv -f "$TMP/$SINGLE_APP" "$BIN_DIR/$SINGLE_APP"
+  say "Installed ${SINGLE_APP} into ${BIN_DIR}/${SINGLE_APP}."
+fi
+
+say ""
+say "Done! Installed:"
+"$BIN_DIR/blood" --version
+
+if [ -d "$BLOOD_HOME/share/skill" ]; then
+  say "Version-matched AI skill saved at: ${BLOOD_HOME}/share/skill"
+fi
+
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *)
+    say ""
+    say "Note: ${BIN_DIR} is not on your PATH yet. Add this to ~/.bashrc or ~/.zshrc:"
+    say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+    ;;
+esac
