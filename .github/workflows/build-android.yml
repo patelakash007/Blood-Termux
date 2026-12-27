@@ -208,7 +208,7 @@ jobs:
               echo "OK: $app ($mode, $sz)"
             else
               rm -f "$out"
-              reason="$(grep -iE 'error:|undefined symbol|cannot find|failed|unsupported' "$LOGS/$app.pure.log" "$LOGS/$app.shim.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
+              reason="$(grep -hiE 'error:|undefined symbol|cannot find|failed|unsupported' "$LOGS/$app.pure.log" "$LOGS/$app.shim.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
               [ -n "$reason" ] || reason="build failed (see workflow log)"
               printf '%s\t%s\t%s\n' "$app" "$entry" "$reason" >> "$SKIPPED_TSV"
               echo "SKIP: $app — $reason"

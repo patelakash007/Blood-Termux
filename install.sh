@@ -190,18 +190,18 @@ if [ "$SKIP_SEAL" -eq 0 ]; then
   rm -rf "$BLOOD_HOME/std-store.old"
 fi
 
-cat > "$BIN_DIR/blood" <<'EOF'
+cat > "$BIN_DIR/blood" <<EOF
 #!/usr/bin/env sh
 set -eu
-BLOOD_HOME="${BLOOD_HOME:-$HOME/.local/blood}"
-export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$BLOOD_HOME/std-store}"
-if [ -z "${BLOOD_CC:-}" ] && command -v clang >/dev/null 2>&1; then
-  export BLOOD_CC="$(command -v clang)"
+BLOOD_HOME="\${BLOOD_HOME:-${BLOOD_HOME}}"
+export BLOOD_STD_STORE="\${BLOOD_STD_STORE:-\$BLOOD_HOME/std-store}"
+if [ -z "\${BLOOD_CC:-}" ] && command -v clang >/dev/null 2>&1; then
+  export BLOOD_CC="\$(command -v clang)"
 fi
-if [ -z "${BLOOD_WASM_LD:-}" ] && command -v wasm-ld >/dev/null 2>&1; then
-  export BLOOD_WASM_LD="$(command -v wasm-ld)"
+if [ -z "\${BLOOD_WASM_LD:-}" ] && command -v wasm-ld >/dev/null 2>&1; then
+  export BLOOD_WASM_LD="\$(command -v wasm-ld)"
 fi
-exec "$BLOOD_HOME/blood-android-arm64" "$@"
+exec "\$BLOOD_HOME/blood-android-arm64" "\$@"
 EOF
 chmod 755 "$BIN_DIR/blood"
 
@@ -238,6 +238,6 @@ case ":${PATH}:" in
   *)
     say ""
     say "Note: ${BIN_DIR} is not on your PATH yet. Add this to ~/.bashrc or ~/.zshrc:"
-    say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+    say "  export PATH=\"${BIN_DIR}:\$PATH\""
     ;;
 esac
