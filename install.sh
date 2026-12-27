@@ -165,9 +165,15 @@ chmod 755 "$TMP/blood-android-arm64"
 mv -f "$TMP/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64"
 
 if [ -n "$EXTRAS_NAME" ]; then
-  rm -rf "$BLOOD_HOME/share.new"
-  mkdir -p "$BLOOD_HOME/share.new"
-  tar xzf "$TMP/$EXTRAS_NAME" -C "$BLOOD_HOME/share.new"
+  rm -rf "$BLOOD_HOME/share.new" "$TMP/extras"
+  mkdir -p "$BLOOD_HOME/share.new" "$TMP/extras"
+  tar xzf "$TMP/$EXTRAS_NAME" -C "$TMP/extras"
+  if [ -d "$TMP/extras/share" ]; then
+    cp -r "$TMP/extras/share/." "$BLOOD_HOME/share.new/"
+  fi
+  for f in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
+    [ -f "$TMP/extras/$f" ] && cp "$TMP/extras/$f" "$BLOOD_HOME/share.new/$f"
+  done
   rm -rf "$BLOOD_HOME/share"
   mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
 fi
