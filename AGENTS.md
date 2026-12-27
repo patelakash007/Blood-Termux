@@ -53,6 +53,26 @@ clang -O2 -Wall -Wextra -Werror -fPIC -c android-api28-compat.c -o "$TMPDIR/comp
 python3 -c "import yaml; yaml.safe_load(open('.github/workflows/build-android.yml')); print('YAML ok')"
 ```
 
+## Common User Tasks
+
+When a user points you to this file and asks to update or install Blood on Termux:
+
+- **Update the Blood compiler to the latest release** (keeps `.bak` backup, verifies SHA-256, re-seals `std-store/`):
+  `sh ~/Blood-Termux/install.sh --update`
+  *(or remotely: `curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh -s -- --update`)*
+- **Install one prebuilt CLI app** (fast; skips re-downloading the compiler when Blood is already installed):
+  `sh ~/Blood-Termux/install.sh --skip-seal --app <name>` *(e.g. `bgrep`, `bfd`, `bjq`, `bcsv`, `bsqlite`)*
+- **Install all prebuilt CLI apps:**
+  `sh ~/Blood-Termux/install.sh --skip-seal --apps`
+- **Check for a newer upstream Blood release and build it on GitHub Actions:**
+  Compare `gh api repos/anomalyco/blood/releases/latest --jq '.tag_name'` with `gh release list --repo patelakash007/Blood-Termux --limit 1`. If newer, run:
+  `gh workflow run build-android.yml --repo patelakash007/Blood-Termux -f version=latest -f publish_release=true`
+- **Sync this recipe repo only** (does not modify `~/.local/blood/` or installed apps):
+  `git -C ~/Blood-Termux pull`
+- **Compile a local Blood project for Termux:**
+  `blood check && blood test --engine vm && blood build --release --target android-arm64 -o <out>`
+  *(If upgrading a project from an older Blood version, check `~/.local/blood/share/migrations/UPGRADE.md` first.)*
+
 ## Notes
 
 - Pre-alpha upstream warning: `anomalyco/blood` has no backward compatibility before `1.0`, and its cryptography/TLS modules are unaudited. Keep that notice visible in `README.md` and release notes.
