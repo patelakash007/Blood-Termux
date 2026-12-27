@@ -282,12 +282,11 @@ jobs:
           SKIPPED_COUNT="$(wc -l < "$SKIPPED_TSV")"
 
           {
-            echo "## Blood \`${TAG}\` for Native Android / Termux (\`android-arm64\`)"
+            echo "## Blood \`${TAG}\` for Termux (\`android-arm64\`)"
             echo ""
-            echo "Built from **unmodified** [\`anomalyco/blood\` \`${TAG}\`](https://github.com/anomalyco/blood/releases/tag/${TAG}) using Android NDK API 28 + [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/main/android-api28-compat.c)."
-            echo "**Zero \`PRoot\`. Zero \`grun\`. Zero glibc. Zero fork.**"
+            echo "Built from unmodified [\`anomalyco/blood\` \`${TAG}\`](https://github.com/anomalyco/blood/releases/tag/${TAG}) with the Android NDK (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/main/android-api28-compat.c). Runs directly in Termux without \`PRoot\` or \`glibc-runner\`."
             echo ""
-            echo "> **Pre-alpha notice:** Blood is early pre-alpha with no backward compatibility before 1.0. Cryptography and TLS are unaudited — do not use in production."
+            echo "> **Note:** Blood is pre-alpha software with no backward compatibility guarantees before 1.0. Its cryptography and TLS modules are unaudited and should not be used in production."
             echo ""
             echo "### Quick Install (Termux, Android 9+ / \`arm64-v8a\`)"
             echo ""

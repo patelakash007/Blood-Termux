@@ -1,10 +1,10 @@
 # Blood-Termux
 
-Run **unmodified [`anomalyco/blood`](https://github.com/anomalyco/blood)** natively on **Android / Termux (`arm64-v8a`)**.
+Run [`anomalyco/blood`](https://github.com/anomalyco/blood) directly in **Termux on Android (`arm64-v8a`)** — no `PRoot`, no `glibc-runner`, and no fork of Blood.
 
-**Zero `PRoot`. Zero `grun`. Zero glibc. Zero fork of Blood.**
+Every release is built on GitHub Actions from unmodified upstream `anomalyco/blood` using the Android NDK (API 28) plus a small compatibility shim, and includes both the compiler and Blood's prebuilt CLI tools.
 
-> **Pre-alpha warning:** Blood is early pre-alpha with no backward compatibility before 1.0. Cryptography and TLS are unaudited — do not use them in production.
+> **Note:** Blood is pre-alpha software and may introduce breaking changes before `1.0`. Its cryptography and TLS modules are unaudited and should not be used in production.
 
 ---
 
@@ -12,50 +12,55 @@ Run **unmodified [`anomalyco/blood`](https://github.com/anomalyco/blood)** nativ
 
 - Android 9+ (`API 28+`), 64-bit ARM (`arm64-v8a` / `aarch64`)
 - [Termux](https://termux.dev)
-- `pkg install clang` *(optional: `pkg install lld` if building WebAssembly)*
+- `pkg install clang` *(optional: `pkg install lld` if you want to build WebAssembly)*
 
 ---
 
-## Quick Install
-
-Install the native Blood compiler + seal its `std-store/` locally on your phone:
+## Install
 
 ```sh
 pkg install clang
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh
 ```
 
-### Install Ready-Made Apps Too
+This downloads the latest release, verifies every file with `SHA256SUMS.txt`, builds Blood's local standard library store (`std-store/`) on your phone (~1–2 minutes), and places a `blood` launcher in `~/.local/bin/blood`.
 
-Every release also cross-compiles Blood's built-in CLI tools (`apps/*` such as `bgrep`, `bfd`, `bjq`, `bcsv`, `bsqlite`, `bdu`, `bbat`, `bdiff`, `bwc`, `bsort`, `bhash`, and more — see each release's notes for the exact built/skipped list):
+If Termux says `blood: command not found`, add `~/.local/bin` to your `PATH` and restart Termux (or run `source ~/.bashrc`):
 
 ```sh
-# Install Blood + ALL prebuilt Termux apps
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
+
+### Ready-Made CLI Tools
+
+Each release also includes prebuilt Android binaries for Blood's bundled command-line tools — such as `bgrep`, `bfd`, `bjq`, `bcsv`, `bsqlite`, `bdu`, `bbat`, `bdiff`, `bsort`, `bwc`, and `bhash` (see each release page for the full list).
+
+```sh
+# Fresh install: compiler + all prebuilt tools
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh -s -- --apps
 
-# Or install just one app (e.g. bgrep)
+# Fresh install: compiler + one tool (example: bgrep)
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh -s -- --app bgrep
+
+# Already installed? Add a tool without re-sealing std-store
+curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh -s -- --skip-seal --app bgrep
 ```
 
-### Update Later
+### Update or Pin a Version
 
 ```sh
+# Update to the latest release (backs up the previous binary to .bak)
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh -s -- --update
-```
 
-*(Your previous compiler is backed up at `~/.local/blood/blood-android-arm64.bak`, and every download is verified against `SHA256SUMS.txt` before replacing anything.)*
-
-### Pin a Specific Version
-
-```sh
+# Install a specific release tag
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Termux/main/install.sh | sh -s -- --version v0.0.25
 ```
 
 ---
 
-## Using Blood on Termux
+## Quick Start
 
-The installer places a small `blood` launcher in `~/.local/bin/blood` that automatically sets `BLOOD_STD_STORE`, `BLOOD_CC` (Termux `clang`), and `BLOOD_WASM_LD` (`wasm-ld` if installed).
+The `~/.local/bin/blood` launcher automatically configures `BLOOD_STD_STORE`, `BLOOD_CC` (Termux `clang`), and `BLOOD_WASM_LD` (`wasm-ld`, if installed).
 
 ```sh
 blood new hello && cd hello
@@ -65,48 +70,51 @@ blood build --release --target android-arm64 -o hello
 ./hello
 ```
 
-> Programs compiled with `--target android-arm64` are plain native Android binaries (`/system/bin/linker64`).
+- Programs built with `--target android-arm64` are regular Android executables (`/system/bin/linker64`).
+- Built-in docs: run `blood guide` or `blood guide std`.
+- If you use AI coding agents, the version-matched Blood skill is installed at `~/.local/blood/share/skill/`.
+- Upgrade notes and API diffs are saved at `~/.local/blood/share/migrations/`.
 
 ---
 
-## What's Inside Each Release
+## Release Files
 
-| Asset | Purpose |
+| File | What it is |
 |---|---|
-| `blood-android-arm64` | Pure native Termux Blood compiler |
-| `blood-std-src-vX.Y.Z.tar.gz` | Minimal `std/` sources (~5 MB) used by `install.sh` to seal `std-store/` on-phone |
-| `blood-extras-vX.Y.Z.tar.gz` | Version-matched AI skill (`share/skill/`), migration docs (`share/migrations/`), and upstream licenses |
-| `blood-apps-vX.Y.Z-android-arm64.tar.gz` | All Android-ready CLI apps bundled together |
-| `<app>` (e.g. `bgrep`, `bfd`, `bjq`) | Individual prebuilt CLI app binaries |
-| `SHA256SUMS.txt` | SHA-256 checksums for every file in the release |
+| `blood-android-arm64` | Native Termux Blood compiler |
+| `blood-std-src-vX.Y.Z.tar.gz` | Minimal `std/` sources (~5 MB) used to set up `std-store/` on your phone |
+| `blood-extras-vX.Y.Z.tar.gz` | Version-matched AI skill, migration docs, and upstream licenses |
+| `blood-apps-vX.Y.Z-android-arm64.tar.gz` | All prebuilt CLI apps in one archive |
+| `<app>` (e.g. `bgrep`, `bfd`, `bjq`) | Individual CLI apps if you only want one |
+| `SHA256SUMS.txt` | Checksums verified automatically by `install.sh` |
 
 ---
 
-## Why This Repo Exists (The 4 Fixes)
+## How It Works
 
-Official Linux builds of Blood require glibc and hit upstream issue [`anomalyco/blood#6643`](https://github.com/anomalyco/blood/issues/6643) (self-hash check mismatch) under `glibc-runner`.
+Official Linux builds of Blood target glibc and fail their self-hash check when launched through `glibc-runner` ([`anomalyco/blood#6643`](https://github.com/anomalyco/blood/issues/6643)).
 
-This repo stays tiny and never forks Blood's source code. Instead, [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) compiles unmodified `anomalyco/blood` with the Android NDK (API 28) and links a single 160-line C shim ([`android-api28-compat.c`](android-api28-compat.c)):
+Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) compiles unmodified upstream releases with the Android NDK (API 28) and links a small 160-line C compatibility shim ([`android-api28-compat.c`](android-api28-compat.c)) to smooth over four Android/Termux differences:
 
-| Fix | Why Android/Termux Needs It |
+| Difference | What the shim does |
 |---|---|
-| `/tmp` → `$TMPDIR` | Android has no writable `/tmp`; redirects temp paths to Termux's `$TMPDIR`. |
-| `O_RDONLY` → `O_PATH` | Android blocks listing parent directories like `/data`; falls back to `O_PATH` on `EACCES`. |
-| `faccessat` fallback | Retries with `flags = 0` when Android rejects `AT_EACCESS` / `AT_SYMLINK_NOFOLLOW`. |
-| 4 API 28 symbol shims | Routes `copy_file_range` & `memfd_create` via Linux syscalls; stubs `getloadavg` & `dlinfo` (`ENOSYS`). |
+| `/tmp` paths | Redirects `/tmp` to Termux's `$TMPDIR` |
+| `/data` access | Falls back from `O_RDONLY` to `O_PATH` when Android blocks listing a parent directory |
+| `faccessat` flags | Retries with `flags = 0` when Android rejects `AT_EACCESS` or `AT_SYMLINK_NOFOLLOW` |
+| Missing API 28 symbols | Forwards `copy_file_range` and `memfd_create` to Linux syscalls; stubs `getloadavg` and `dlinfo` |
 
-`std-store/` is then sealed once locally on the phone so its BLAKE3 self-hash matches the native `blood-android-arm64` binary.
-
----
-
-## Triggering Builds
-
-- **Automatic:** checks weekly (Monday `06:00 UTC`) and only builds if upstream `anomalyco/blood` has a newer release not yet published here.
-- **Manual:** go to **Actions → Build Blood for Android/Termux → Run workflow** and enter `latest` or any tag (e.g. `v0.0.25`).
+`install.sh` then seals `std-store/` once locally on your phone so its fingerprint matches your `blood-android-arm64` binary.
 
 ---
 
-## Credits & License
+## Builds & Maintenance
 
-- Scripts and `android-api28-compat.c` in this repo are licensed under the [MIT License](LICENSE).
-- Blood itself is built unmodified from [`anomalyco/blood`](https://github.com/anomalyco/blood) and remains under its upstream license (included inside each release's `blood-extras-*.tar.gz`).
+- **Weekly schedule:** checks every Monday at `06:00 UTC` and builds automatically when a new `anomalyco/blood` release is available.
+- **Manual run:** open **Actions → Build Blood for Android/Termux → Run workflow** and enter `latest` or a specific tag (for example `v0.0.25`).
+
+---
+
+## License & Credits
+
+- This repository's scripts and `android-api28-compat.c` are under the [MIT License](LICENSE).
+- Blood itself is built unmodified from [`anomalyco/blood`](https://github.com/anomalyco/blood) and remains under its upstream license (included inside `blood-extras-*.tar.gz`).
