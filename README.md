@@ -107,6 +107,51 @@ Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`]
 
 ---
 
+## Benchmarks (Tested on Termux)
+
+All tests below were run directly on an Android (`arm64-v8a`) phone in Termux with **Blood `0.0.23`**, **Go `1.27.5`**, **Rust `1.100.1`**, and **Python `3.14`**. All implementations produced identical outputs on every workload.
+
+### Build Time, Build RAM, and Binary Size (Pure Native Termux)
+
+| App | Blood | Go | Rust |
+|---|---|---|---|
+| `hello` | 1.52s / 55.5 MB / **81.2 KB** | **0.42s** / **52 MB** / 1,728.3 KB | 0.65s / 115 MB / 520.8 KB |
+| `bgrep` | **0.53s** / 56.8 MB / **136.0 KB** | 1.20s / **55 MB** / 1,728.3 KB | 2.98s / 133 MB / 536.0 KB |
+| `agy5` | 6.87s / 161.9 MB / **159.6 KB** | **1.35s** / **55 MB** / 1,792.3 KB | 3.04s / 151 MB / 557.2 KB |
+
+### `bgrep` — 50.0 MB / 602,200 Lines (5 runs, matching byte scanner)
+
+| Language | Median | Best | Peak RAM | Binary Size |
+|---|---:|---:|---:|---:|
+| Rust (native) | **123.3 ms** | **87.6 ms** | 53.1 MB | 536.0 KB |
+| Blood (native) | 135.5 ms | 111.0 ms | **53.0 MB** | **136.0 KB** |
+| Go (native) | 153.9 ms | 130.1 ms | 55.4 MB | 1,728.3 KB |
+| Python 3.14 *(baseline, 1 run)* | 29,949.4 ms | — | 60.6 MB | — |
+
+### `agy5` — 297.6 MB / 300,000 CSV Rows + Sort + `p50`/`p95`/`p99` + 2 Maps (3 runs)
+
+| Language | Median | Best | Throughput | Peak RAM | Binary Size |
+|---|---:|---:|---:|---:|---:|
+| Rust (native) | **1,020.3 ms** | **860.9 ms** | **291.7 MB/s** | 302.8 MB | 557.2 KB |
+| Blood (native) | 1,263.9 ms | 1,133.7 ms | 235.5 MB/s | 514.8 MB* | **159.6 KB** |
+| Go (native) | 3,099.0 ms* | 2,280.6 ms | 96.0 MB/s | 305.7 MB | 1,792.3 KB |
+| Python 3.14 *(streaming, 1 run)* | 8,698.3 ms | — | 34.2 MB/s | 24.1 MB | — |
+
+*\*On the native `agy5` run, Blood's peak RAM was higher than under `grun`/glibc (`301.1 MB`), and Go's median was slower than its earlier `1,650.0 ms` run due to GC/mobile scheduling variance. The Python `bgrep` baseline used the same manual byte loop (`623.6 ms` with built-in C shortcuts), and the Python `agy5` baseline streamed row-by-row with `csv.reader`.*
+
+### Pure Native Termux vs. Earlier `PRoot` / `grun`
+
+| Metric | `PRoot` / `grun` | Pure Native Termux | Change |
+|---|---:|---:|---|
+| `bgrep` build time (warm) | 6.58s | **0.53s** | 12.4× faster |
+| `bgrep` build RAM | 181.5 MB | **56.8 MB** | 3.2× less RAM |
+| `bgrep` runtime (50 MB) | 210.4 ms | **135.5 ms** | 35% faster |
+| `hello` binary size | 130.1 KB | **81.2 KB** | 38% smaller |
+| `bgrep` binary size | 194.2 KB | **136.0 KB** | 30% smaller |
+| `agy5` binary size | 194.2 KB | **159.6 KB** | 18% smaller |
+
+---
+
 ## Builds & Maintenance
 
 - **Daily schedule:** checks every day at `06:00 UTC` and builds automatically when a new `anomalyco/blood` release is available.
