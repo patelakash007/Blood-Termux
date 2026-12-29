@@ -12,7 +12,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 | Path | Purpose |
 |---|---|
 | `android-api28-compat.c` | Single-file Bionic API 28 + Termux shim linked into `blood-android-arm64` (and used as a fallback for apps that need it) |
-| `.github/workflows/build-android.yml` | Daily + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
+| `.github/workflows/build-android.yml` | Every-6-hours (`0 */6 * * *` UTC) + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
 | `install.sh` | POSIX Termux installer with SHA-256 verification, atomic compiler/std-store swap, and optional prebuilt app install |
 | `README.md` | User-facing documentation (keep calm, plain-English, and easy to scan for Termux users) |
 | `LICENSE` | MIT License for this repo's scripts and shim |

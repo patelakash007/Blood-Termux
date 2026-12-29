@@ -14,8 +14,8 @@ on:
         default: true
         type: boolean
   schedule:
-    # Daily check for new upstream Blood releases (skips in seconds if already built)
-    - cron: "0 6 * * *"
+    # Check every 6 hours for new upstream Blood releases (skips in seconds if already built)
+    - cron: "0 */6 * * *"
 
 permissions:
   contents: write

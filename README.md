@@ -154,7 +154,7 @@ All tests below were run directly on an Android (`arm64-v8a`) phone in Termux wi
 
 ## Builds & Maintenance
 
-- **Daily schedule:** checks every day at `06:00 UTC` and builds automatically when a new `anomalyco/blood` release is available.
+- **6-hour schedule:** checks every 6 hours (`00:00, 06:00, 12:00, 18:00 UTC`) and builds automatically when a new `anomalyco/blood` release is available (skips in seconds if already built).
 - **Manual run:** open **Actions → Build Blood for Android/Termux → Run workflow** and enter `latest` or a specific tag (for example `v0.0.25`).
 - **Installer overrides:** `install.sh` honors `BLOOD_HOME`, `BLOOD_BIN_DIR`, `BLOOD_JOBS`, and `BLOOD_TERMUX_REPO`.
 
