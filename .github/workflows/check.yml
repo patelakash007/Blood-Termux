@@ -18,32 +18,112 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install clang and shellcheck
+      - name: Ensure shellcheck is installed
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang shellcheck >/dev/null
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck >/dev/null
+          fi
+          shellcheck --version
 
-      - name: Compile-check android-api28-compat.c
+      - name: Compile-check android-api28-compat.c with Android NDK (API 28 & 34)
         run: |
-          clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
-            -c android-api28-compat.c -o "$RUNNER_TEMP/compat.o"
-          rm -f "$RUNNER_TEMP/compat.o"
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] && [ -d /usr/local/lib/android/sdk/ndk ]; then
+            NDK="$(find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            echo "ERROR: Android NDK not found!" >&2
+            exit 1
+          fi
+          NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for api in 28 34; do
+            cc="$NDK_BIN/aarch64-linux-android${api}-clang"
+            [ -x "$cc" ] || { echo "ERROR: Missing NDK compiler $cc" >&2; exit 1; }
+            echo "Compiling shim with $cc"
+            "$cc" -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
+              -c android-api28-compat.c -o "$RUNNER_TEMP/compat-api${api}.o"
+            rm -f "$RUNNER_TEMP/compat-api${api}.o"
+          done
 
-      - name: Check install.sh syntax and shellcheck
+      - name: Check install.sh syntax, shellcheck, and argument validation
         run: |
+          set -euo pipefail
           sh -n install.sh
+          bash -n install.sh
           shellcheck -s sh install.sh
 
-      - name: Verify --wrap parity and workflow YAML
-        run: |
-          python3 - <<'PY'
-          import glob, re, sys, yaml
+          sh install.sh --help >/dev/null
 
-          for wf in sorted(glob.glob(".github/workflows/*.yml")):
+          expect_fail() {
+            local pattern="$1"
+            shift
+            local out=""
+            if out="$(sh install.sh "$@" 2>&1)"; then
+              echo "ERROR: Expected failure for: $*" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "$out" | grep -E -- "$pattern" >/dev/null; then
+              echo "ERROR: Unexpected output for [$*]: $out (expected /$pattern/)" >&2
+              exit 1
+            fi
+          }
+
+          expect_fail "--app needs a name" --app=
+          expect_fail "--app needs a name" --app ""
+          expect_fail "--version needs a tag" --version=
+          expect_fail "--version needs a tag" --version ""
+          expect_fail "Invalid app name" --app blood
+          expect_fail "Invalid app name" --app blood-android-arm64
+          expect_fail "Invalid app name" --app blood-std-src-v0.0.28.tar.gz
+          expect_fail "Invalid app name" --app ../escape
+          expect_fail "either --apps or --app" --apps --app bgrep
+
+          # Shipped blood-* apps must pass app-name validation (failing later on arch or tag)
+          for app in blood-loc blood-sd blood-tools; do
+            out="$(sh install.sh --app "$app" --version badtag 2>&1 || true)"
+            if printf '%s\n' "$out" | grep -E "Invalid app name" >/dev/null; then
+              echo "ERROR: Legitimate app '$app' was rejected: $out" >&2
+              exit 1
+            fi
+          done
+          echo "install.sh validation smoke tests: OK"
+
+      - name: Verify --wrap parity, workflow YAML, and workflow shellcheck
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, re, subprocess, sys, yaml
+
+          wf_paths = sorted(glob.glob(".github/workflows/*.yml"))
+          for wf in wf_paths:
               with open(wf, encoding="utf-8") as f:
-                  yaml.safe_load(f)
+                  doc = yaml.safe_load(f)
               print(f"YAML ok: {wf}")
+              jobs = doc.get("jobs") or {}
+              for job_name, job in jobs.items():
+                  for idx, step in enumerate(job.get("steps") or [], start=1):
+                      script = step.get("run")
+                      if not script:
+                          continue
+                      step_name = step.get("name", f"step-{idx}")
+                      proc = subprocess.run(
+                          ["shellcheck", "-s", "bash", "-"],
+                          input=script,
+                          text=True,
+                          capture_output=True,
+                      )
+                      if proc.returncode != 0:
+                          print(f"ERROR: shellcheck failed in {wf} [{job_name} / {step_name}]:", file=sys.stderr)
+                          print(proc.stdout, file=sys.stderr)
+                          print(proc.stderr, file=sys.stderr)
+                          sys.exit(1)
+                      print(f"shellcheck ok: {wf} [{job_name} / {step_name}]")
 
           c_src = open("android-api28-compat.c", encoding="utf-8").read()
           wf_src = open(".github/workflows/build-android.yml", encoding="utf-8").read()

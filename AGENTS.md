@@ -13,9 +13,10 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 |---|---|
 | `android-api28-compat.c` | Single-file Bionic API 28 + Termux shim linked into `blood-android-arm64` (and used as a fallback for apps that need it) |
 | `.github/workflows/build-android.yml` | Every-6-hours (`0 */6 * * *` UTC) + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
-| `.github/workflows/check.yml` | Fast push/PR validation workflow (`clang -Werror...`, `sh -n`, `shellcheck -s sh`, `--wrap` parity, YAML lint) |
-| `install.sh` | POSIX Termux installer with SHA-256 verification, atomic compiler/std-store swap, and optional prebuilt app install |
+| `.github/workflows/check.yml` | Fast push/PR validation workflow (NDK API 28 & 34 `clang -Werror...`, `sh -n`, `bash -n`, `shellcheck -s sh`, installer arg smoke tests, `--wrap` parity, YAML lint, and workflow `shellcheck`) |
+| `install.sh` | POSIX Termux installer with SHA-256 verification, atomic compiler/std-store/launcher swap, and optional prebuilt app install |
 | `README.md` | User-facing documentation (keep calm, plain-English, and easy to scan for Termux users) |
+| `.gitignore` | Ignores local build artifacts, staging directories, checksums, and upstream clones |
 | `LICENSE` | MIT License for this repo's scripts and shim |
 
 ## Where Things Live on a Termux Device
@@ -31,20 +32,21 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 3. **Keep `android-api28-compat.c` warning-free.** Verify with `clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o /dev/null` (or a temp `.o` file).
 4. **Keep `install.sh` POSIX `sh`, fail-closed, and safe:**
    - Validate `SHA256SUMS.txt` before replacing any live files.
-   - Stage `blood-android-arm64.new`, `std-store.new`, and `share.new` **before** swapping over the live install; back up and swap the compiler, keep `std-store.old` and `share.old` until the `--version` smoke check passes (rolling back automatically on failure), and remove `.new` staging paths on failure.
-   - Single-quote the baked `BLOOD_HOME` in `$BIN_DIR/blood` so special characters and spaces are never interpreted by the shell.
+   - Stage `blood-android-arm64.new`, `std-store.new`, and `share.new` **before** swapping over the live install; smoke-check `blood-android-arm64.new --version` pre-swap, back up and swap the compiler, keep `std-store.old` and `share.old` until the post-swap `--version` smoke check passes (rolling back automatically on failure or signal), remove `.new` staging paths on failure, and write `$BIN_DIR/blood` atomically via temp file + `mv -f`.
+   - Canonicalize `BLOOD_HOME` and `BIN_DIR` with `pwd -P` and single-quote the baked `BLOOD_HOME` in `$BIN_DIR/blood` so relative paths, special characters, and spaces are handled safely.
    - Keep `share/` flat (`share/skill/`, `share/migrations/`, licenses directly under `share/`), and use POSIX `cp -R` (not `cp -r`).
    - Keep `--skip-seal --app <name>` / `--skip-seal --apps` fast (skip re-downloading the compiler and requiring `clang` when already installed and `--update` is not passed).
-   - Validate `TAG` strictly (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$`, rejecting `..`, `/`, and shell metacharacters) and guard app names against path traversal.
-   - Always check `sh -n install.sh`.
+   - Validate `TAG` strictly (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$`, rejecting `..`, `/`, and shell metacharacters), reject empty `--app`/`--version` values, and guard app names against path traversal and reserved release/launcher names (while allowing `blood-*` CLI apps such as `blood-loc`, `blood-sd`, and `blood-tools`).
+   - Always check `sh -n install.sh`, `bash -n install.sh`, and `shellcheck -s sh install.sh`.
 5. **Keep `.github/workflows/build-android.yml` resilient:**
+   - Scope top-level `permissions: contents: read` with `persist-credentials: false` on checkout, and isolate release publishing in a separate `publish-release` job (`permissions: contents: write`) that re-verifies `SHA256SUMS.txt` and uploads `SHA256SUMS.txt` last.
    - Pass `steps.ver.outputs.*` through `env:` (never direct `${{ ... }}` interpolation in `run:`) and validate `TAG` strictly.
-   - Verify the compiler **and every built app** are ARM `aarch64` ELFs using `/system/bin/linker64` with no `libc.so.6` / `ld-linux` dependency.
+   - Verify the compiler **and every built app** are ARM `aarch64` ELFs using `/system/bin/linker64` with no `libc.so.6` / `ld-linux` dependency (without `pipefail` + `grep -q` SIGPIPE hazards).
    - Discover `apps/*` dynamically from `entry:` in each `package.blood` (e.g. `bsqlite` → `bsqlitecli.main`).
    - Build each app independently (`pure` first, `shim` fallback); log skipped apps with `grep -h` (preferring `undefined symbol` lines, no runner absolute paths).
    - Download the host Blood `linux-x86_64` tarball directly and verify it against upstream `SHA256SUMS.txt` (never execute an unverified remote installer), and skip linking `compat.o` in `shim/clang` for `-c`/`-S`/`-E`/`-M`/`-MM`/`-v`/`--version`/`-dumpmachine`/`-dumpversion`/`-print-*`.
-   - Always package `blood-std-src-$TAG.tar.gz` (`std/`, `package.blood`, minimal `workspace.blood`), `blood-extras-$TAG.tar.gz`, `blood-apps-$TAG-android-arm64.tar.gz`, individual app binaries, and `SHA256SUMS.txt`.
-   - Validate YAML syntax after edits.
+   - Always package `blood-std-src-$TAG.tar.gz` (`std/`, `package.blood`, minimal `workspace.blood`), `blood-extras-$TAG.tar.gz`, `blood-apps-$TAG-android-arm64.tar.gz`, individual app binaries, and `SHA256SUMS.txt` (generated outside `$UPLOAD` to avoid glob races).
+   - Validate YAML syntax and workflow `shellcheck` after edits.
 6. **Keep `README.md` welcoming and concise.** Avoid hype or defensive taglines; write clearly for Termux users who may be new to Blood.
 7. **Always verify before pushing**, and remember GitHub's `raw.githubusercontent.com` caches for a few minutes after a push.
 
@@ -54,7 +56,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 sh -n install.sh
 shellcheck -s sh install.sh
 clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o "$TMPDIR/compat.o" && rm -f "$TMPDIR/compat.o"
-python3 -c "import yaml; yaml.safe_load(open('.github/workflows/build-android.yml')); print('YAML ok')"
+python3 -c "import glob, yaml; [yaml.safe_load(open(p)) for p in sorted(glob.glob('.github/workflows/*.yml'))]; print('YAML ok')"
 ```
 
 ## Common User Tasks

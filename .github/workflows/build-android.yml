@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "anomalyco/blood tag to build (e.g. v0.0.25 or latest)"
+        description: "anomalyco/blood tag to build (e.g. v0.0.28 or latest)"
         required: false
         default: "latest"
         type: string
@@ -18,7 +18,7 @@ on:
     - cron: "0 */6 * * *"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-android
@@ -28,9 +28,14 @@ jobs:
   build-android-arm64:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      skip: ${{ steps.ver.outputs.skip }}
+      tag: ${{ steps.ver.outputs.tag }}
     steps:
       - name: Checkout Blood-Termux
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve upstream Blood version
         id: ver
@@ -52,13 +57,15 @@ jobs:
           case "$TAG" in
             ""|*..*|*[!A-Za-z0-9._-]*) echo "ERROR: Invalid Blood tag: $TAG" >&2; exit 1 ;;
           esac
-          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'; then
+          if ! printf '%s\n' "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$' >/dev/null; then
             echo "ERROR: Invalid Blood tag: $TAG" >&2
             exit 1
           fi
           VER="${TAG#v}"
-          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
-          printf 'version=%s\n' "$VER" >> "$GITHUB_OUTPUT"
+          {
+            printf 'tag=%s\n' "$TAG"
+            printf 'version=%s\n' "$VER"
+          } >> "$GITHUB_OUTPUT"
           echo "Resolved upstream Blood release: $TAG"
 
           if [ "$EVENT_NAME" = "schedule" ]; then
@@ -67,7 +74,7 @@ jobs:
               echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
-            elif ! printf '%s\n' "$ERR_OUT" | grep -qi "release not found"; then
+            elif ! printf '%s\n' "$ERR_OUT" | grep -i "release not found" >/dev/null; then
               echo "ERROR: Failed to check existing release $TAG: $ERR_OUT" >&2
               exit 1
             fi
@@ -84,9 +91,9 @@ jobs:
           mkdir -p "$HOME/.blood-host"
           BLOOD_TGZ="blood-${VER}-linux-x86_64.tar.gz"
           BLOOD_BASE="https://github.com/anomalyco/blood/releases/download/${TAG}"
-          curl -fsSL "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
-          curl -fsSL "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
-          expected_sha="$(awk -v name="$BLOOD_TGZ" '$2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
+          curl -fsSL --retry 3 --connect-timeout 20 "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
+          curl -fsSL --retry 3 --connect-timeout 20 "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
+          expected_sha="$(awk -v name="$BLOOD_TGZ" '{ sub(/\r$/, "") } $2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
           [ -n "$expected_sha" ] || { echo "ERROR: Missing checksum for ${BLOOD_TGZ}" >&2; exit 1; }
           printf '%s  %s\n' "$expected_sha" "$RUNNER_TEMP/${BLOOD_TGZ}" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/${BLOOD_TGZ}" -C "$HOME/.blood-host"
@@ -101,7 +108,7 @@ jobs:
           set -euo pipefail
           NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
           if [ -z "$NDK" ] && [ -d /usr/local/lib/android/sdk/ndk ]; then
-            NDK="$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n 1)"
+            NDK="$(find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           fi
           if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
             echo "ERROR: Android NDK not found!" >&2
@@ -134,8 +141,10 @@ jobs:
             esac
           done
           exec ${Q_NDK_CC} "\$@" ${Q_COMPAT_O} \\
-            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat \\
-            -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=rmdir -Wl,--wrap=faccessat
+            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat \\
+            -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat \\
+            -Wl,--wrap=rmdir -Wl,--wrap=rename -Wl,--wrap=renameat -Wl,--wrap=readlink \\
+            -Wl,--wrap=faccessat
           WRAP
           chmod +x "$GITHUB_WORKSPACE/shim/clang"
           echo "NDK_WRAPPER=$GITHUB_WORKSPACE/shim/clang" >> "$GITHUB_ENV"
@@ -146,8 +155,13 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "$TAG" \
-            https://github.com/anomalyco/blood.git "$GITHUB_WORKSPACE/blood-src"
+          git init "$GITHUB_WORKSPACE/blood-src"
+          git -C "$GITHUB_WORKSPACE/blood-src" remote add origin https://github.com/anomalyco/blood.git
+          git -C "$GITHUB_WORKSPACE/blood-src" fetch --depth 1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git -C "$GITHUB_WORKSPACE/blood-src" checkout --detach "refs/tags/${TAG}"
+          UPSTREAM_SHA="$(git -C "$GITHUB_WORKSPACE/blood-src" rev-parse HEAD)"
+          echo "UPSTREAM_SHA=$UPSTREAM_SHA" >> "$GITHUB_ENV"
+          echo "Checked out anomalyco/blood ${TAG} (${UPSTREAM_SHA})"
 
       - name: Cross-compile Blood compiler (blood-android-arm64)
         if: steps.ver.outputs.skip != 'true'
@@ -165,15 +179,15 @@ jobs:
           FILE_OUT="$(file "$BIN")"
           INTERP_OUT="$(readelf -l "$BIN" | grep -i interpreter || true)"
           NEEDED_OUT="$(readelf -d "$BIN" | grep -i NEEDED || true)"
-          SIZE_OUT="$(ls -lh "$BIN" | awk '{print $5}')"
+          SIZE_OUT="$(du -h "$BIN" | awk '{print $1}')"
 
           echo "$FILE_OUT"
           echo "$INTERP_OUT"
           echo "$NEEDED_OUT"
 
-          echo "$FILE_OUT" | grep -qi "ARM aarch64" || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
-          echo "$INTERP_OUT" | grep -q "/system/bin/linker64" || { echo "ERROR: Missing Android linker64 interpreter" >&2; exit 1; }
-          if echo "$NEEDED_OUT" | grep -qE "libc\.so\.6|ld-linux"; then
+          printf '%s\n' "$FILE_OUT" | grep -i "ARM aarch64" >/dev/null || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
+          printf '%s\n' "$INTERP_OUT" | grep "/system/bin/linker64" >/dev/null || { echo "ERROR: Missing Android linker64 interpreter" >&2; exit 1; }
+          if printf '%s\n' "$NEEDED_OUT" | grep -E "libc\.so\.6|ld-linux" >/dev/null; then
             echo "ERROR: Unexpected glibc dependency detected!" >&2
             exit 1
           fi
@@ -181,7 +195,7 @@ jobs:
           {
             echo "size=$SIZE_OUT"
             echo "file=$FILE_OUT"
-            echo "interp=$(echo "$INTERP_OUT" | tr -d '\n' | sed 's/^[[:space:]]*//')"
+            echo "interp=$(printf '%s' "$INTERP_OUT" | tr -d '\n' | sed 's/^[[:space:]]*//')"
           } > "$GITHUB_WORKSPACE/meta/compiler-info.txt"
 
           rm -rf "$GITHUB_WORKSPACE/boot-ws"
@@ -215,11 +229,15 @@ jobs:
           cat "$GITHUB_WORKSPACE/meta/apps-list.tsv"
 
           verify_android_elf() {
-            bin="$1"
+            local bin="$1"
+            local file_out interp_out needed_out
             [ -f "$bin" ] || return 1
-            file "$bin" | grep -qi "ARM aarch64" || return 1
-            readelf -l "$bin" | grep -q "/system/bin/linker64" || return 1
-            if readelf -d "$bin" | grep -i NEEDED | grep -qE "libc\.so\.6|ld-linux"; then
+            file_out="$(file "$bin")"
+            interp_out="$(readelf -l "$bin" || true)"
+            needed_out="$(readelf -d "$bin" | grep -i NEEDED || true)"
+            printf '%s\n' "$file_out" | grep -i "ARM aarch64" >/dev/null || return 1
+            printf '%s\n' "$interp_out" | grep "/system/bin/linker64" >/dev/null || return 1
+            if printf '%s\n' "$needed_out" | grep -E "libc\.so\.6|ld-linux" >/dev/null; then
               return 1
             fi
             return 0
@@ -228,6 +246,13 @@ jobs:
           cd "$SRC"
           while IFS="$(printf '\t')" read -r app entry; do
             [ -n "$app" ] || continue
+            case "$app" in
+              blood|blood-android-arm64|blood-std-src-*|blood-extras-*|blood-apps-*|SHA256SUMS.txt|*.tar.gz|*.tgz)
+                printf '%s\t%s\t%s\n' "$app" "$entry" "reserved release asset name" >> "$SKIPPED_TSV"
+                echo "SKIP: $app — reserved release asset name"
+                continue
+                ;;
+            esac
             echo "=== Building $app ($entry) ==="
             out="$APPS_OUT/$app"
             rm -f "$out"
@@ -246,7 +271,7 @@ jobs:
             fi
 
             if [ -n "$mode" ] && verify_android_elf "$out"; then
-              sz="$(ls -lh "$out" | awk '{print $5}')"
+              sz="$(du -h "$out" | awk '{print $1}')"
               printf '%s\t%s\t%s\t%s\n' "$app" "$entry" "$mode" "$sz" >> "$BUILT_TSV"
               echo "OK: $app ($mode, $sz)"
             else
@@ -295,9 +320,10 @@ jobs:
             cp -R "$SRC/skills/blood" "$EXT_STAGE/share/skill"
           fi
           for f in UPGRADE.md api-diff.txt; do
-            expected_sha="$(awk -v name="$f" '$2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
+            expected_sha="$(awk -v name="$f" '{ sub(/\r$/, "") } $2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
             if [ -n "$expected_sha" ]; then
-              curl -fsSL "https://github.com/anomalyco/blood/releases/download/${TAG}/${f}" \
+              curl -fsSL --retry 3 --connect-timeout 20 \
+                "https://github.com/anomalyco/blood/releases/download/${TAG}/${f}" \
                 -o "$EXT_STAGE/share/migrations/${f}"
               printf '%s  %s\n' "$expected_sha" "$EXT_STAGE/share/migrations/${f}" | sha256sum -c -
             fi
@@ -310,19 +336,30 @@ jobs:
           rm -rf "$EXT_STAGE"
 
           # 3. apps bundle (all Android apps that built cleanly)
-          if [ "$(ls -A "$REL/apps" 2>/dev/null)" ]; then
+          shopt -s nullglob
+          app_bins=("$REL"/apps/*)
+          if [ "${#app_bins[@]}" -gt 0 ]; then
             tar czf "$REL/blood-apps-${TAG}-android-arm64.tar.gz" -C "$REL/apps" .
           fi
 
-          # 4. Generate flat upload dir + SHA256SUMS.txt
+          # 4. Generate flat upload dir + SHA256SUMS.txt (written outside $UPLOAD to avoid glob race)
           UPLOAD="$GITHUB_WORKSPACE/upload"
           mkdir -p "$UPLOAD"
           cp "$REL/blood-android-arm64" "$UPLOAD/"
           cp "$REL"/blood-*.tar.gz "$UPLOAD/"
-          if [ "$(ls -A "$REL/apps" 2>/dev/null)" ]; then
-            cp "$REL"/apps/* "$UPLOAD/"
-          fi
-          (cd "$UPLOAD" && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          for app_bin in "${app_bins[@]}"; do
+            [ -f "$app_bin" ] || continue
+            base="$(basename "$app_bin")"
+            case "$base" in
+              blood|blood-android-arm64|blood-std-src-*|blood-extras-*|blood-apps-*|SHA256SUMS.txt|*.tar.gz|*.tgz)
+                echo "ERROR: Refusing to copy colliding app asset name: $base" >&2
+                exit 1
+                ;;
+            esac
+            cp "$app_bin" "$UPLOAD/"
+          done
+          (cd "$UPLOAD" && LC_ALL=C sha256sum -- * | LC_ALL=C sort -k2) > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" "$UPLOAD/SHA256SUMS.txt"
           echo "=== Release assets ==="
           ls -lh "$UPLOAD"
           echo "=== SHA256SUMS.txt ==="
@@ -338,14 +375,15 @@ jobs:
           set -euo pipefail
           BUILT_TSV="$GITHUB_WORKSPACE/meta/built-apps.tsv"
           SKIPPED_TSV="$GITHUB_WORKSPACE/meta/skipped-apps.tsv"
-          COMP_SIZE="$(ls -lh "$GITHUB_WORKSPACE/upload/blood-android-arm64" | awk '{print $5}')"
+          COMP_SIZE="$(du -h "$GITHUB_WORKSPACE/upload/blood-android-arm64" | awk '{print $1}')"
           BUILT_COUNT="$(wc -l < "$BUILT_TSV")"
           SKIPPED_COUNT="$(wc -l < "$SKIPPED_TSV")"
+          UPSTREAM_SHORT="${UPSTREAM_SHA:0:12}"
 
           {
             echo "## Blood \`${TAG}\` for Termux (\`android-arm64\`)"
             echo ""
-            echo "Built from unmodified [\`anomalyco/blood\` \`${TAG}\`](https://github.com/anomalyco/blood/releases/tag/${TAG}) with the Android NDK (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/${COMMIT_SHA}/android-api28-compat.c). Runs directly in Termux without \`PRoot\` or \`glibc-runner\`."
+            echo "Built from unmodified [\`anomalyco/blood\` \`${TAG}\`](https://github.com/anomalyco/blood/releases/tag/${TAG}) ([\`${UPSTREAM_SHORT}\`](https://github.com/anomalyco/blood/commit/${UPSTREAM_SHA})) with the Android NDK (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/${COMMIT_SHA}/android-api28-compat.c). Runs directly in Termux without \`PRoot\` or \`glibc-runner\`."
             echo ""
             echo "> **Note:** Blood is pre-alpha software with no backward compatibility guarantees before 1.0. Its cryptography and TLS modules are unaudited and should not be used in production."
             echo ""
@@ -404,22 +442,51 @@ jobs:
             meta/
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: steps.ver.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true)
+  publish-release:
+    needs: build-android-arm64
+    if: needs.build-android-arm64.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-termux-${{ needs.build-android-arm64.outputs.tag }}-android-arm64
+          path: artifact
+
+      - name: Verify artifact checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.ver.outputs.tag }}
+          TAG: ${{ needs.build-android-arm64.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          UPLOAD="$GITHUB_WORKSPACE/artifact/upload"
+          NOTES="$GITHUB_WORKSPACE/artifact/meta/RELEASE_NOTES.md"
+          (cd "$UPLOAD" && sha256sum -c SHA256SUMS.txt)
+
+          # Upload all binaries/tarballs first so SHA256SUMS.txt is published last.
+          shopt -s nullglob
+          assets=()
+          for f in "$UPLOAD"/*; do
+            [ -f "$f" ] || continue
+            [ "$(basename "$f")" = "SHA256SUMS.txt" ] && continue
+            assets+=("$f")
+          done
+          [ "${#assets[@]}" -gt 0 ] || { echo "ERROR: No release assets found" >&2; exit 1; }
+
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$REPO" --clobber "$GITHUB_WORKSPACE"/upload/*
+            gh release upload "$TAG" --repo "$REPO" --clobber "${assets[@]}"
+            gh release upload "$TAG" --repo "$REPO" --clobber "$UPLOAD/SHA256SUMS.txt"
             gh release edit "$TAG" --repo "$REPO" \
               --title "Blood ${TAG} (Termux android-arm64)" \
-              --notes-file "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md"
+              --notes-file "$NOTES"
           else
             gh release create "$TAG" --repo "$REPO" \
               --title "Blood ${TAG} (Termux android-arm64)" \
-              --notes-file "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md" \
-              "$GITHUB_WORKSPACE"/upload/*
+              --notes-file "$NOTES" \
+              "${assets[@]}"
+            gh release upload "$TAG" --repo "$REPO" --clobber "$UPLOAD/SHA256SUMS.txt"
           fi

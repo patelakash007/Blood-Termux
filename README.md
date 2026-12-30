@@ -98,10 +98,10 @@ Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`]
 
 | Difference | What the shim does |
 |---|---|
-| `/tmp` paths | Redirects `/tmp` to Termux's `$TMPDIR` |
+| `/tmp` paths | Redirects `/tmp` to Termux's cached `$TMPDIR` across file/directory syscalls (`open`/`openat`, `lstat`/`fstatat`, `mkdir`/`mkdirat`, `unlink`/`unlinkat`, `rmdir`, `rename`/`renameat`, `readlink`, `faccessat`) |
 | `/data` access | Falls back from `O_RDONLY` to `O_PATH` when Android blocks listing a parent directory |
-| `faccessat` flags | Retries with `flags = 0` when Android rejects `AT_EACCESS` or `AT_SYMLINK_NOFOLLOW` |
-| Missing API 28 symbols | Forwards `copy_file_range` and `memfd_create` to Linux syscalls; stubs `getloadavg` and `dlinfo` |
+| `faccessat` flags | Strips `AT_EACCESS`/`0x200` first (preserving `AT_SYMLINK_NOFOLLOW` and other flags), then drops `AT_SYMLINK_NOFOLLOW` only if still rejected |
+| Missing API 28 symbols | Forwards `copy_file_range` and `memfd_create` to Linux syscalls; resolves `getloadavg` via `dlsym` on Android 10+ (falling back to `ENOSYS` on API 28); stubs `dlinfo` |
 
 `install.sh` then seals `std-store/` once locally on your phone so its fingerprint matches your `blood-android-arm64` binary.
 

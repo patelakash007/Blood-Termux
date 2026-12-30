@@ -21,7 +21,7 @@ die() { err "$*"; exit 1; }
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
-  --version TAG   Install exact release tag (e.g. v0.0.25; default: latest)
+  --version TAG   Install exact release tag (e.g. v0.0.28; default: latest)
   --update        Alias for installing the latest release (keeps .bak backup)
   --apps          Also install all prebuilt ready-made apps into ~/.local/bin
   --app NAME      Also install a single prebuilt app (e.g. --app bgrep)
@@ -45,12 +45,13 @@ sh_single_quote() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || die "--version needs a tag (e.g. v0.0.25)"
+      [ "$#" -ge 2 ] && [ -n "$2" ] || die "--version needs a tag (e.g. v0.0.28)"
       VERSION="$2"
       shift 2
       ;;
     --version=*)
       VERSION="${1#--version=}"
+      [ -n "$VERSION" ] || die "--version needs a tag (e.g. v0.0.28)"
       shift
       ;;
     --update)
@@ -62,12 +63,13 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --app)
-      [ "$#" -ge 2 ] || die "--app needs a name (e.g. bgrep)"
+      [ "$#" -ge 2 ] && [ -n "$2" ] || die "--app needs a name (e.g. bgrep)"
       SINGLE_APP="$2"
       shift 2
       ;;
     --app=*)
       SINGLE_APP="${1#--app=}"
+      [ -n "$SINGLE_APP" ] || die "--app needs a name (e.g. bgrep)"
       shift
       ;;
     --skip-seal)
@@ -86,8 +88,9 @@ done
 
 if [ -n "$SINGLE_APP" ]; then
   case "$SINGLE_APP" in
-    *[!A-Za-z0-9._-]*|""|"."|".."|*..*|\
-    blood-android-arm64|SHA256SUMS.txt|blood-*|*.tar.gz|*.tgz|*.txt|*.md)
+    *[!A-Za-z0-9._-]*|"."|".."|*..*|\
+    blood|blood-android-arm64|blood-std-src-*|blood-extras-*|blood-apps-*|\
+    SHA256SUMS.txt|*.tar.gz|*.tgz|*.txt|*.md)
       die "Invalid app name: $SINGLE_APP"
       ;;
   esac
@@ -123,11 +126,11 @@ if [ "$VERSION" = "latest" ]; then
     TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
   fi
   if [ -z "$TAG" ]; then
-    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    TAG="$(curl -fsSL --connect-timeout 20 --max-time 30 "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
   fi
   if [ -z "$TAG" ]; then
     # Fallback that avoids unauthenticated REST API rate limits (common on mobile CGNAT)
-    LOC="$(curl -fsSI --connect-timeout 20 "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
+    LOC="$(curl -fsSI --connect-timeout 20 --max-time 30 "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
     TAG="${LOC##*/}"
   fi
   [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
@@ -145,10 +148,46 @@ WORK_BASE="${TMPDIR:-$HOME/.cache}"
 mkdir -p "$WORK_BASE"
 TMP="$(mktemp -d "$WORK_BASE/blood-termux.XXXXXX")"
 STAGE_CLEANUP=0
+SWAP_IN_PROGRESS=0
+HAD_PREV=0
+SWAPPED_BIN=0
+SWAPPED_STD=0
+SWAPPED_SHARE=0
 BAK_NEW=""
 APP_STAGE_NEW=""
+
+rollback_live() {
+  if [ "$SWAPPED_BIN" -eq 1 ]; then
+    if [ "$HAD_PREV" -eq 1 ] && [ -f "$BLOOD_HOME/blood-android-arm64.bak" ]; then
+      mv -f "$BLOOD_HOME/blood-android-arm64.bak" "$BLOOD_HOME/blood-android-arm64" 2>/dev/null || true
+      err "Restored previous compiler from ${BLOOD_HOME}/blood-android-arm64.bak"
+    else
+      rm -f "$BLOOD_HOME/blood-android-arm64" 2>/dev/null || true
+    fi
+  fi
+  if [ "$SWAPPED_STD" -eq 1 ]; then
+    rm -rf "$BLOOD_HOME/std-store" 2>/dev/null || true
+    if [ -d "$BLOOD_HOME/std-store.old" ]; then
+      mv "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/std-store" 2>/dev/null || true
+    fi
+  elif [ -d "$BLOOD_HOME/std-store.old" ] && [ ! -d "$BLOOD_HOME/std-store" ]; then
+    mv "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/std-store" 2>/dev/null || true
+  fi
+  if [ "$SWAPPED_SHARE" -eq 1 ]; then
+    rm -rf "$BLOOD_HOME/share" 2>/dev/null || true
+    if [ -d "$BLOOD_HOME/share.old" ]; then
+      mv "$BLOOD_HOME/share.old" "$BLOOD_HOME/share" 2>/dev/null || true
+    fi
+  elif [ -d "$BLOOD_HOME/share.old" ] && [ ! -d "$BLOOD_HOME/share" ]; then
+    mv "$BLOOD_HOME/share.old" "$BLOOD_HOME/share" 2>/dev/null || true
+  fi
+}
+
 cleanup() {
-  rm -rf "$TMP"
+  if [ "$SWAP_IN_PROGRESS" -eq 1 ]; then
+    rollback_live
+  fi
+  [ -n "$TMP" ] && rm -rf "$TMP"
   [ -n "$BAK_NEW" ] && rm -f "$BAK_NEW"
   [ -n "$APP_STAGE_NEW" ] && rm -f "$APP_STAGE_NEW"
   if [ "$STAGE_CLEANUP" -eq 1 ]; then
@@ -170,7 +209,7 @@ download() {
 
 verify_sha256() {
   name="$1"
-  expected="$(awk -v f="$name" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS.txt")"
+  expected="$(awk -v f="$name" '{ sub(/\r$/, "") } $2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS.txt")"
   [ -n "$expected" ] || die "Missing checksum for ${name} in SHA256SUMS.txt"
   actual="$(sha256sum "$TMP/$name" | awk '{ print $1 }')"
   [ "$expected" = "$actual" ] || die "SHA-256 mismatch for ${name}! Expected ${expected}, got ${actual}"
@@ -179,6 +218,8 @@ verify_sha256() {
 download "SHA256SUMS.txt"
 
 mkdir -p "$BLOOD_HOME" "$BIN_DIR"
+BLOOD_HOME="$(cd "$BLOOD_HOME" && pwd -P)"
+BIN_DIR="$(cd "$BIN_DIR" && pwd -P)"
 
 if [ "$APPS_ONLY" -eq 0 ]; then
   STAGE_CLEANUP=1
@@ -191,17 +232,21 @@ if [ "$APPS_ONLY" -eq 0 ]; then
   fi
 
   EXTRAS_NAME="blood-extras-${TAG}.tar.gz"
-  if awk -v f="$EXTRAS_NAME" '$2 == f || $2 == "*" f { found=1 } END { exit !found }' "$TMP/SHA256SUMS.txt"; then
+  if awk -v f="$EXTRAS_NAME" '{ sub(/\r$/, "") } $2 == f || $2 == "*" f { found=1 } END { exit !found }' "$TMP/SHA256SUMS.txt"; then
     download "$EXTRAS_NAME"
     verify_sha256 "$EXTRAS_NAME"
   else
     EXTRAS_NAME=""
   fi
 
-  # Stage the new compiler and seal std-store before modifying the live install.
+  # Stage the new compiler, verify it runs, and seal std-store before modifying the live install.
   chmod 755 "$TMP/blood-android-arm64"
   rm -f "$BLOOD_HOME/blood-android-arm64.new"
   mv -f "$TMP/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.new"
+
+  if ! PRE_SMOKE_OUT="$("$BLOOD_HOME/blood-android-arm64.new" --version 2>&1)"; then
+    die "Downloaded compiler failed smoke check: ${PRE_SMOKE_OUT}"
+  fi
 
   if [ "$SKIP_SEAL" -eq 0 ]; then
     say "Sealing std-store locally on your phone (takes ~1-2 min)..."
@@ -210,7 +255,7 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     rm -rf "$BLOOD_HOME/std-store.new"
     (
       cd "$TMP/std-src"
-      BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="$(command -v clang)" \
+      BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="${BLOOD_CC:-$(command -v clang)}" \
         "$BLOOD_HOME/blood-android-arm64.new" build --std-store "$BLOOD_HOME/std-store.new"
     )
   fi
@@ -228,7 +273,8 @@ if [ "$APPS_ONLY" -eq 0 ]; then
   fi
 
   # Back up and replace compiler first, then swap std-store and share via .old.
-  # Keep .old backups until the post-install smoke check succeeds so we can roll back cleanly.
+  # Keep .old backups and SWAP_IN_PROGRESS=1 until the post-install smoke check passes
+  # so any error or signal rolls back cleanly in cleanup().
   HAD_PREV=0
   if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
     HAD_PREV=1
@@ -237,9 +283,11 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     mv -f "$BAK_NEW" "$BLOOD_HOME/blood-android-arm64.bak"
     BAK_NEW=""
   fi
-  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
 
-  SWAPPED_STD=0
+  SWAP_IN_PROGRESS=1
+  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
+  SWAPPED_BIN=1
+
   if [ "$SKIP_SEAL" -eq 0 ]; then
     rm -rf "$BLOOD_HOME/std-store.old"
     if [ -d "$BLOOD_HOME/std-store" ]; then
@@ -249,7 +297,6 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     SWAPPED_STD=1
   fi
 
-  SWAPPED_SHARE=0
   if [ -n "$EXTRAS_NAME" ]; then
     rm -rf "$BLOOD_HOME/share.old"
     if [ -d "$BLOOD_HOME/share" ]; then
@@ -259,35 +306,18 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     SWAPPED_SHARE=1
   fi
 
-  STAGE_CLEANUP=0
-
   if ! SMOKE_OUT="$("$BLOOD_HOME/blood-android-arm64" --version 2>&1)"; then
     err "Installed compiler failed smoke check: ${SMOKE_OUT}"
-    if [ "$HAD_PREV" -eq 1 ] && [ -f "$BLOOD_HOME/blood-android-arm64.bak" ]; then
-      mv -f "$BLOOD_HOME/blood-android-arm64.bak" "$BLOOD_HOME/blood-android-arm64"
-      err "Restored previous compiler from ${BLOOD_HOME}/blood-android-arm64.bak"
-    else
-      rm -f "$BLOOD_HOME/blood-android-arm64"
-    fi
-    if [ "$SWAPPED_STD" -eq 1 ]; then
-      rm -rf "$BLOOD_HOME/std-store"
-      if [ -d "$BLOOD_HOME/std-store.old" ]; then
-        mv "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/std-store"
-      fi
-    fi
-    if [ "$SWAPPED_SHARE" -eq 1 ]; then
-      rm -rf "$BLOOD_HOME/share"
-      if [ -d "$BLOOD_HOME/share.old" ]; then
-        mv "$BLOOD_HOME/share.old" "$BLOOD_HOME/share"
-      fi
-    fi
     exit 1
   fi
 
+  SWAP_IN_PROGRESS=0
+  STAGE_CLEANUP=0
   rm -rf "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/share.old"
 
   QUOTED_BLOOD_HOME="$(sh_single_quote "$BLOOD_HOME")"
-  cat > "$BIN_DIR/blood" <<EOF
+  APP_STAGE_NEW="$BIN_DIR/.blood.new.$$"
+  cat > "$APP_STAGE_NEW" <<EOF
 #!/usr/bin/env sh
 set -eu
 DEFAULT_BLOOD_HOME=${QUOTED_BLOOD_HOME}
@@ -301,7 +331,9 @@ if [ -z "\${BLOOD_WASM_LD:-}" ] && command -v wasm-ld >/dev/null 2>&1; then
 fi
 exec "\$BLOOD_HOME/blood-android-arm64" "\$@"
 EOF
-  chmod 755 "$BIN_DIR/blood"
+  chmod 755 "$APP_STAGE_NEW"
+  mv -f "$APP_STAGE_NEW" "$BIN_DIR/blood"
+  APP_STAGE_NEW=""
 fi
 
 install_app_atomic() {
@@ -322,7 +354,11 @@ if [ "$INSTALL_APPS" -eq 1 ]; then
   tar xzf "$TMP/$APPS_TAR" -C "$TMP/apps"
   for bin in "$TMP/apps/"*; do
     [ -f "$bin" ] || continue
-    install_app_atomic "$bin" "$(basename "$bin")"
+    app_base="$(basename "$bin")"
+    case "$app_base" in
+      blood|blood-android-arm64|SHA256SUMS.txt) continue ;;
+    esac
+    install_app_atomic "$bin" "$app_base"
   done
   say "Installed prebuilt apps into ${BIN_DIR}."
 elif [ -n "$SINGLE_APP" ]; then
