@@ -1,0 +1,14 @@
+# Build artifacts and upstream clones (never commit binaries)
+blood-android-arm64
+*.o
+*.tar.gz
+*.tgz
+std-store/
+apps/
+blood-src/
+boot-ws/
+shim/
+release/
+upload/
+meta/
+SHA256SUMS.txt

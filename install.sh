@@ -86,7 +86,10 @@ done
 
 if [ -n "$SINGLE_APP" ]; then
   case "$SINGLE_APP" in
-    *[!A-Za-z0-9._-]*|""|"."|".."|*..*) die "Invalid app name: $SINGLE_APP" ;;
+    *[!A-Za-z0-9._-]*|""|"."|".."|*..*|\
+    blood-android-arm64|SHA256SUMS.txt|blood-*|*.tar.gz|*.tgz|*.txt|*.md)
+      die "Invalid app name: $SINGLE_APP"
+      ;;
   esac
 fi
 
@@ -124,7 +127,7 @@ if [ "$VERSION" = "latest" ]; then
   fi
   if [ -z "$TAG" ]; then
     # Fallback that avoids unauthenticated REST API rate limits (common on mobile CGNAT)
-    LOC="$(curl -fsSI "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
+    LOC="$(curl -fsSI --connect-timeout 20 "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
     TAG="${LOC##*/}"
   fi
   [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
@@ -142,13 +145,19 @@ WORK_BASE="${TMPDIR:-$HOME/.cache}"
 mkdir -p "$WORK_BASE"
 TMP="$(mktemp -d "$WORK_BASE/blood-termux.XXXXXX")"
 STAGE_CLEANUP=0
+BAK_NEW=""
+APP_STAGE_NEW=""
 cleanup() {
   rm -rf "$TMP"
+  [ -n "$BAK_NEW" ] && rm -f "$BAK_NEW"
+  [ -n "$APP_STAGE_NEW" ] && rm -f "$APP_STAGE_NEW"
   if [ "$STAGE_CLEANUP" -eq 1 ]; then
     rm -rf "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/share.new"
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 say "Installing Blood ${TAG} for native Termux (android-arm64)..."
 
@@ -220,7 +229,10 @@ if [ "$APPS_ONLY" -eq 0 ]; then
 
   # Back up and replace compiler first, then swap std-store and share via .old.
   if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
-    cp -f "$BLOOD_HOME/blood-android-arm64" "$BLOOD_HOME/blood-android-arm64.bak"
+    BAK_NEW="$BLOOD_HOME/blood-android-arm64.bak.new.$$"
+    cp -f "$BLOOD_HOME/blood-android-arm64" "$BAK_NEW"
+    mv -f "$BAK_NEW" "$BLOOD_HOME/blood-android-arm64.bak"
+    BAK_NEW=""
   fi
   mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
 
@@ -262,6 +274,16 @@ EOF
   chmod 755 "$BIN_DIR/blood"
 fi
 
+install_app_atomic() {
+  src="$1"
+  app_name="$2"
+  APP_STAGE_NEW="$BIN_DIR/.${app_name}.new.$$"
+  cp -f "$src" "$APP_STAGE_NEW"
+  chmod 755 "$APP_STAGE_NEW"
+  mv -f "$APP_STAGE_NEW" "$BIN_DIR/$app_name"
+  APP_STAGE_NEW=""
+}
+
 if [ "$INSTALL_APPS" -eq 1 ]; then
   APPS_TAR="blood-apps-${TAG}-android-arm64.tar.gz"
   download "$APPS_TAR"
@@ -270,15 +292,13 @@ if [ "$INSTALL_APPS" -eq 1 ]; then
   tar xzf "$TMP/$APPS_TAR" -C "$TMP/apps"
   for bin in "$TMP/apps/"*; do
     [ -f "$bin" ] || continue
-    chmod 755 "$bin"
-    mv -f "$bin" "$BIN_DIR/$(basename "$bin")"
+    install_app_atomic "$bin" "$(basename "$bin")"
   done
   say "Installed prebuilt apps into ${BIN_DIR}."
 elif [ -n "$SINGLE_APP" ]; then
   download "$SINGLE_APP"
   verify_sha256 "$SINGLE_APP"
-  chmod 755 "$TMP/$SINGLE_APP"
-  mv -f "$TMP/$SINGLE_APP" "$BIN_DIR/$SINGLE_APP"
+  install_app_atomic "$TMP/$SINGLE_APP" "$SINGLE_APP"
   say "Installed ${SINGLE_APP} into ${BIN_DIR}/${SINGLE_APP}."
 fi
 

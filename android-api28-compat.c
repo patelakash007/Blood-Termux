@@ -6,6 +6,7 @@
 //   -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=rmdir
 //   -Wl,--wrap=faccessat
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -32,7 +33,7 @@ static const char *remap_tmp(const char *path, char *buf, size_t bufsz) {
     if (!path) return path;
     if (strcmp(path, "/tmp") == 0 || strncmp(path, "/tmp/", 5) == 0) {
         const char *tmp = getenv("TMPDIR");
-        if (!tmp || !tmp[0]) tmp = "/data/data/com.termux/files/usr/tmp";
+        if (!tmp || tmp[0] != '/') tmp = "/data/data/com.termux/files/usr/tmp";
         size_t tlen = strlen(tmp);
         while (tlen > 1 && tmp[tlen - 1] == '/') tlen--;
         const char *rest = (path[4] == '\0') ? "" : (path + 4);
@@ -67,7 +68,7 @@ int __wrap_open(const char *path, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char *p = remap_tmp(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     int fd = has_mode ? __real_open(p, flags, mode) : __real_open(p, flags);
     if (fd < 0 && errno == EACCES && (flags & O_DIRECTORY) != 0 && (flags & O_ACCMODE) == O_RDONLY) {
         int saved_errno = errno;
@@ -91,7 +92,7 @@ int __wrap_openat(int dirfd, const char *path, int flags, ...) {
     const char *p = (dirfd == AT_FDCWD || (path && path[0] == '/'))
         ? remap_tmp(path, buf, sizeof(buf))
         : path;
-    if (!p) return -1;
+    if (path && !p) return -1;
     int fd = has_mode ? __real_openat(dirfd, p, flags, mode) : __real_openat(dirfd, p, flags);
     if (fd < 0 && errno == EACCES && (flags & O_DIRECTORY) != 0 && (flags & O_ACCMODE) == O_RDONLY) {
         int saved_errno = errno;
@@ -105,28 +106,28 @@ int __wrap_openat(int dirfd, const char *path, int flags, ...) {
 int __wrap_lstat(const char *path, struct stat *st) {
     char buf[PATH_MAX];
     const char *p = remap_tmp(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_lstat(p, st);
 }
 
 int __wrap_mkdir(const char *path, mode_t mode) {
     char buf[PATH_MAX];
     const char *p = remap_tmp(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_mkdir(p, mode);
 }
 
 int __wrap_unlink(const char *path) {
     char buf[PATH_MAX];
     const char *p = remap_tmp(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_unlink(p);
 }
 
 int __wrap_rmdir(const char *path) {
     char buf[PATH_MAX];
     const char *p = remap_tmp(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_rmdir(p);
 }
 
@@ -135,11 +136,24 @@ int __wrap_faccessat(int dirfd, const char *path, int mode, int flags) {
     const char *p = (dirfd == AT_FDCWD || (path && path[0] == '/'))
         ? remap_tmp(path, buf, sizeof(buf))
         : path;
-    if (!p) return -1;
+    if (path && !p) return -1;
     int rc = __real_faccessat(dirfd, p, mode, flags);
-    if (rc != 0 && (flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW)) != 0 &&
-        (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)) {
-        rc = __real_faccessat(dirfd, p, mode, 0);
+    if (rc != 0 && (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)) {
+        // Bionic's <linux/fcntl.h> defines AT_EACCESS as 0, so include glibc's
+        // raw 0x200 bit while keeping unrelated flags (e.g. AT_EMPTY_PATH).
+        int eaccess_mask = AT_EACCESS | 0x200;
+        int unsupported_mask = AT_EACCESS | AT_SYMLINK_NOFOLLOW | 0x200;
+        if ((flags & eaccess_mask) != 0 && (flags & AT_SYMLINK_NOFOLLOW) != 0) {
+            rc = __real_faccessat(dirfd, p, mode, flags & ~eaccess_mask);
+            if (rc == 0 || (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOSYS)) {
+                return rc;
+            }
+        }
+        // Final fallback intentionally drops AT_SYMLINK_NOFOLLOW on kernels/Bionic
+        // that reject it (this follows symlinks, including dangling ones).
+        if ((flags & unsupported_mask) != 0) {
+            rc = __real_faccessat(dirfd, p, mode, flags & ~unsupported_mask);
+        }
     }
     return rc;
 }
@@ -163,13 +177,17 @@ ssize_t copy_file_range(int fd_in, off64_t *off_in,
 }
 #endif
 
+#if !defined(__ANDROID_API__) || __ANDROID_API__ < 29
 int getloadavg(double loadavg[], int nelem) {
     (void)loadavg;
     (void)nelem;
     errno = ENOSYS;
     return -1;
 }
+#endif
 
+// Bionic does not ship dlinfo(3); RTLD_DI_LINKMAP backs off if a future API adds it.
+#if !defined(RTLD_DI_LINKMAP)
 int dlinfo(void *handle, int request, void *info) {
     (void)handle;
     (void)request;
@@ -177,6 +195,7 @@ int dlinfo(void *handle, int request, void *info) {
     errno = ENOSYS;
     return -1;
 }
+#endif
 
 #if !defined(__ANDROID_API__) || __ANDROID_API__ < 30
 int memfd_create(const char *name, unsigned int flags) {

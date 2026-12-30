@@ -21,7 +21,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-android-${{ github.event.inputs.version || 'latest' }}
+  group: build-android
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout Blood-Termux
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve upstream Blood version
         id: ver
@@ -62,10 +62,14 @@ jobs:
           echo "Resolved upstream Blood release: $TAG"
 
           if [ "$EVENT_NAME" = "schedule" ]; then
-            if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            ERR_OUT=""
+            if ERR_OUT="$(gh release view "$TAG" --repo "$TARGET_REPO" 2>&1)"; then
               echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
+            elif ! printf '%s\n' "$ERR_OUT" | grep -qi "release not found"; then
+              echo "ERROR: Failed to check existing release $TAG: $ERR_OUT" >&2
+              exit 1
             fi
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -77,8 +81,10 @@ jobs:
           VER: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/${TAG}/tools/install/install.sh" -o install.sh
-          sh install.sh --version "$VER"
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/${TAG}/tools/install/install.sh" \
+            -o "$RUNNER_TEMP/blood-host-install.sh"
+          sh "$RUNNER_TEMP/blood-host-install.sh" --version "$VER"
+          rm -f "$RUNNER_TEMP/blood-host-install.sh"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
@@ -100,22 +106,27 @@ jobs:
             exit 1
           fi
           echo "Using NDK: $NDK"
-          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "NDK_CC=$NDK_CC" >> "$GITHUB_ENV"
           mkdir -p "$GITHUB_WORKSPACE/shim" "$GITHUB_WORKSPACE/release/apps" "$GITHUB_WORKSPACE/meta"
+          COMPAT_O="$GITHUB_WORKSPACE/shim/compat.o"
           "$NDK_CC" -O2 -Wall -Wextra -Werror -fPIC -c "$GITHUB_WORKSPACE/android-api28-compat.c" \
-            -o "$GITHUB_WORKSPACE/shim/compat.o"
+            -o "$COMPAT_O"
+          sh_quote() {
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+          }
+          Q_NDK_CC="$(sh_quote "$NDK_CC")"
+          Q_COMPAT_O="$(sh_quote "$COMPAT_O")"
           cat <<WRAP > "$GITHUB_WORKSPACE/shim/clang"
           #!/bin/sh
           for arg in "\$@"; do
             case "\$arg" in
-              -c|-S|-E|-M|-MM|--version)
-                exec "$NDK_CC" "\$@"
+              -c|-S|-E|-M|-MM|-v|--version|-dumpmachine|-dumpversion|-print-*)
+                exec ${Q_NDK_CC} "\$@"
                 ;;
             esac
           done
-          exec "$NDK_CC" "\$@" "$GITHUB_WORKSPACE/shim/compat.o" \
-            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat \
+          exec ${Q_NDK_CC} "\$@" ${Q_COMPAT_O} \\
+            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat \\
             -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=rmdir -Wl,--wrap=faccessat
           WRAP
           chmod +x "$GITHUB_WORKSPACE/shim/clang"
@@ -185,8 +196,9 @@ jobs:
           root = sys.argv[1]
           for path in sorted(glob.glob(os.path.join(root, "*", "package.blood"))):
               app = os.path.basename(os.path.dirname(path))
-              text = open(path, encoding="utf-8", errors="replace").read()
-              m = re.search(r'entry:\s*"([^"]+)"', text)
+              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+              cleaned = "\n".join(re.sub(r'//.*$', '', line) for line in lines)
+              m = re.search(r'\bentry\s*:\s*"([^"]+)"', cleaned)
               if m:
                   print(f"{app}\t{m.group(1)}")
           PY
@@ -231,11 +243,16 @@ jobs:
               echo "OK: $app ($mode, $sz)"
             else
               rm -f "$out"
-              reason="$(grep -hiE 'undefined symbol' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
-              if [ -z "$reason" ]; then
-                reason="$(grep -hiE 'error:|cannot find|failed|unsupported' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 | tr '\t\r\n' '   ' | cut -c1-140 || true)"
+              if [ -n "$mode" ]; then
+                reason="ELF verification failed (not android-arm64 /system/bin/linker64)"
+              else
+                reason="$(grep -hiE 'undefined symbol' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 || true)"
+                if [ -z "$reason" ]; then
+                  reason="$(grep -hiE 'error:|cannot find|failed|unsupported' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 || true)"
+                fi
+                reason="$(printf '%s' "$reason" | sed "s|$GITHUB_WORKSPACE/||g; s|$GITHUB_WORKSPACE||g" | tr '\t\r\n' '   ' | cut -c1-140)"
+                [ -n "$reason" ] || reason="build failed (see workflow log)"
               fi
-              [ -n "$reason" ] || reason="build failed (see workflow log)"
               printf '%s\t%s\t%s\n' "$app" "$entry" "$reason" >> "$SKIPPED_TSV"
               echo "SKIP: $app — $reason"
             fi
@@ -301,6 +318,7 @@ jobs:
         env:
           TAG: ${{ steps.ver.outputs.tag }}
           REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           BUILT_TSV="$GITHUB_WORKSPACE/meta/built-apps.tsv"
@@ -312,7 +330,7 @@ jobs:
           {
             echo "## Blood \`${TAG}\` for Termux (\`android-arm64\`)"
             echo ""
-            echo "Built from unmodified [\`anomalyco/blood\` \`${TAG}\`](https://github.com/anomalyco/blood/releases/tag/${TAG}) with the Android NDK (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/main/android-api28-compat.c). Runs directly in Termux without \`PRoot\` or \`glibc-runner\`."
+            echo "Built from unmodified [\`anomalyco/blood\` \`${TAG}\`](https://github.com/anomalyco/blood/releases/tag/${TAG}) with the Android NDK (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/${COMMIT_SHA}/android-api28-compat.c). Runs directly in Termux without \`PRoot\` or \`glibc-runner\`."
             echo ""
             echo "> **Note:** Blood is pre-alpha software with no backward compatibility guarantees before 1.0. Its cryptography and TLS modules are unaudited and should not be used in production."
             echo ""
@@ -363,7 +381,7 @@ jobs:
 
       - name: Upload workflow artifact
         if: steps.ver.outputs.skip != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: blood-termux-${{ steps.ver.outputs.tag }}-android-arm64
           path: |
