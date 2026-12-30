@@ -74,19 +74,29 @@ jobs:
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
-      - name: Install host Blood compiler
+      - name: Install verified host Blood compiler (linux-x86_64)
         if: steps.ver.outputs.skip != 'true'
         env:
           TAG: ${{ steps.ver.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/${TAG}/tools/install/install.sh" \
-            -o "$RUNNER_TEMP/blood-host-install.sh"
-          sh "$RUNNER_TEMP/blood-host-install.sh" --version "$VER"
-          rm -f "$RUNNER_TEMP/blood-host-install.sh"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
+          mkdir -p "$HOME/.blood-host"
+          BLOOD_TGZ="blood-${VER}-linux-x86_64.tar.gz"
+          BLOOD_BASE="https://github.com/anomalyco/blood/releases/download/${TAG}"
+          curl -fsSL "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
+          curl -fsSL "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
+          (
+            cd "$RUNNER_TEMP"
+            grep -E " [ *]?${BLOOD_TGZ}\$" BLOOD_SHA256SUMS.txt > blood.sha256
+            [ -s blood.sha256 ] || { echo "ERROR: Missing checksum for ${BLOOD_TGZ}" >&2; exit 1; }
+            sha256sum -c blood.sha256
+          )
+          tar -xzf "$RUNNER_TEMP/${BLOOD_TGZ}" -C "$HOME/.blood-host"
+          rm -f "$RUNNER_TEMP/${BLOOD_TGZ}" "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt" "$RUNNER_TEMP/blood.sha256"
+          echo "$HOME/.blood-host" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$HOME/.blood-host/std-store" >> "$GITHUB_ENV"
+          "$HOME/.blood-host/blood" --version
 
       - name: Locate Android NDK and build compatibility shim
         if: steps.ver.outputs.skip != 'true'
@@ -109,7 +119,8 @@ jobs:
           echo "NDK_CC=$NDK_CC" >> "$GITHUB_ENV"
           mkdir -p "$GITHUB_WORKSPACE/shim" "$GITHUB_WORKSPACE/release/apps" "$GITHUB_WORKSPACE/meta"
           COMPAT_O="$GITHUB_WORKSPACE/shim/compat.o"
-          "$NDK_CC" -O2 -Wall -Wextra -Werror -fPIC -c "$GITHUB_WORKSPACE/android-api28-compat.c" \
+          "$NDK_CC" -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
+            -c "$GITHUB_WORKSPACE/android-api28-compat.c" \
             -o "$COMPAT_O"
           sh_quote() {
             printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -250,7 +261,9 @@ jobs:
                 if [ -z "$reason" ]; then
                   reason="$(grep -hiE 'error:|cannot find|failed|unsupported' "$LOGS/$app.shim.log" "$LOGS/$app.pure.log" 2>/dev/null | head -n 1 || true)"
                 fi
-                reason="$(printf '%s' "$reason" | sed "s|$GITHUB_WORKSPACE/||g; s|$GITHUB_WORKSPACE||g" | tr '\t\r\n' '   ' | cut -c1-140)"
+                reason="${reason//"$GITHUB_WORKSPACE/"/}"
+                reason="${reason//"$GITHUB_WORKSPACE"/}"
+                reason="$(printf '%s' "$reason" | tr '\t\r\n' '   ' | cut -c1-140)"
                 [ -n "$reason" ] || reason="build failed (see workflow log)"
               fi
               printf '%s\t%s\t%s\n' "$app" "$entry" "$reason" >> "$SKIPPED_TSV"

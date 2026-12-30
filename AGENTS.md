@@ -28,10 +28,10 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 
 1. **Do not fork or patch `anomalyco/blood` source.** Put Android/Termux compatibility fixes in `android-api28-compat.c` unless an upstream bug blocks the shim completely.
 2. **Never commit binaries or build artifacts** (`blood-android-arm64`, `*.o`, `std-store/`, `apps/`, tarballs, or upstream clones).
-3. **Keep `android-api28-compat.c` warning-free.** Verify with `clang -O2 -Wall -Wextra -Werror -fPIC -c android-api28-compat.c -o /dev/null` (or a temp `.o` file).
+3. **Keep `android-api28-compat.c` warning-free.** Verify with `clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o /dev/null` (or a temp `.o` file).
 4. **Keep `install.sh` POSIX `sh`, fail-closed, and safe:**
    - Validate `SHA256SUMS.txt` before replacing any live files.
-   - Stage `blood-android-arm64.new`, `std-store.new`, and `share.new` **before** swapping over the live install; back up and swap the compiler before removing `std-store.old`, swap `share/` via `share.old`, and remove `.new` staging paths on failure.
+   - Stage `blood-android-arm64.new`, `std-store.new`, and `share.new` **before** swapping over the live install; back up and swap the compiler, keep `std-store.old` and `share.old` until the `--version` smoke check passes (rolling back automatically on failure), and remove `.new` staging paths on failure.
    - Single-quote the baked `BLOOD_HOME` in `$BIN_DIR/blood` so special characters and spaces are never interpreted by the shell.
    - Keep `share/` flat (`share/skill/`, `share/migrations/`, licenses directly under `share/`), and use POSIX `cp -R` (not `cp -r`).
    - Keep `--skip-seal --app <name>` / `--skip-seal --apps` fast (skip re-downloading the compiler and requiring `clang` when already installed and `--update` is not passed).
@@ -42,7 +42,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
    - Verify the compiler **and every built app** are ARM `aarch64` ELFs using `/system/bin/linker64` with no `libc.so.6` / `ld-linux` dependency.
    - Discover `apps/*` dynamically from `entry:` in each `package.blood` (e.g. `bsqlite` → `bsqlitecli.main`).
    - Build each app independently (`pure` first, `shim` fallback); log skipped apps with `grep -h` (preferring `undefined symbol` lines, no runner absolute paths).
-   - Pin the upstream host `install.sh` download to the resolved tag `$TAG`, and skip linking `compat.o` in `shim/clang` for `-c`/`-S`/`-E`/`-M`/`-MM`/`--version`.
+   - Download the host Blood `linux-x86_64` tarball directly and verify it against upstream `SHA256SUMS.txt` (never execute an unverified remote installer), and skip linking `compat.o` in `shim/clang` for `-c`/`-S`/`-E`/`-M`/`-MM`/`-v`/`--version`/`-dumpmachine`/`-dumpversion`/`-print-*`.
    - Always package `blood-std-src-$TAG.tar.gz` (`std/`, `package.blood`, minimal `workspace.blood`), `blood-extras-$TAG.tar.gz`, `blood-apps-$TAG-android-arm64.tar.gz`, individual app binaries, and `SHA256SUMS.txt`.
    - Validate YAML syntax after edits.
 6. **Keep `README.md` welcoming and concise.** Avoid hype or defensive taglines; write clearly for Termux users who may be new to Blood.
@@ -52,7 +52,8 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 
 ```sh
 sh -n install.sh
-clang -O2 -Wall -Wextra -Werror -fPIC -c android-api28-compat.c -o "$TMPDIR/compat.o" && rm -f "$TMPDIR/compat.o"
+shellcheck -s sh install.sh
+clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o "$TMPDIR/compat.o" && rm -f "$TMPDIR/compat.o"
 python3 -c "import yaml; yaml.safe_load(open('.github/workflows/build-android.yml')); print('YAML ok')"
 ```
 

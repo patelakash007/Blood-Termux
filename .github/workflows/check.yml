@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -22,7 +26,7 @@ jobs:
 
       - name: Compile-check android-api28-compat.c
         run: |
-          clang -O2 -Wall -Wextra -Werror -fPIC \
+          clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
             -c android-api28-compat.c -o "$RUNNER_TEMP/compat.o"
           rm -f "$RUNNER_TEMP/compat.o"
 

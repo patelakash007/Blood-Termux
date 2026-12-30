@@ -228,7 +228,10 @@ if [ "$APPS_ONLY" -eq 0 ]; then
   fi
 
   # Back up and replace compiler first, then swap std-store and share via .old.
+  # Keep .old backups until the post-install smoke check succeeds so we can roll back cleanly.
+  HAD_PREV=0
   if [ -f "$BLOOD_HOME/blood-android-arm64" ]; then
+    HAD_PREV=1
     BAK_NEW="$BLOOD_HOME/blood-android-arm64.bak.new.$$"
     cp -f "$BLOOD_HOME/blood-android-arm64" "$BAK_NEW"
     mv -f "$BAK_NEW" "$BLOOD_HOME/blood-android-arm64.bak"
@@ -236,25 +239,48 @@ if [ "$APPS_ONLY" -eq 0 ]; then
   fi
   mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
 
+  SWAPPED_STD=0
   if [ "$SKIP_SEAL" -eq 0 ]; then
     rm -rf "$BLOOD_HOME/std-store.old"
     if [ -d "$BLOOD_HOME/std-store" ]; then
       mv "$BLOOD_HOME/std-store" "$BLOOD_HOME/std-store.old"
     fi
     mv "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/std-store"
-    rm -rf "$BLOOD_HOME/std-store.old"
+    SWAPPED_STD=1
   fi
 
+  SWAPPED_SHARE=0
   if [ -n "$EXTRAS_NAME" ]; then
     rm -rf "$BLOOD_HOME/share.old"
     if [ -d "$BLOOD_HOME/share" ]; then
       mv "$BLOOD_HOME/share" "$BLOOD_HOME/share.old"
     fi
     mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
-    rm -rf "$BLOOD_HOME/share.old"
+    SWAPPED_SHARE=1
   fi
 
   STAGE_CLEANUP=0
+
+  if ! SMOKE_OUT="$("$BLOOD_HOME/blood-android-arm64" --version 2>&1)"; then
+    err "Installed compiler failed smoke check: ${SMOKE_OUT}"
+    if [ "$HAD_PREV" -eq 1 ] && [ -f "$BLOOD_HOME/blood-android-arm64.bak" ]; then
+      mv -f "$BLOOD_HOME/blood-android-arm64.bak" "$BLOOD_HOME/blood-android-arm64"
+      err "Restored previous compiler from ${BLOOD_HOME}/blood-android-arm64.bak"
+    else
+      rm -f "$BLOOD_HOME/blood-android-arm64"
+    fi
+    if [ "$SWAPPED_STD" -eq 1 ] && [ -d "$BLOOD_HOME/std-store.old" ]; then
+      rm -rf "$BLOOD_HOME/std-store"
+      mv "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/std-store"
+    fi
+    if [ "$SWAPPED_SHARE" -eq 1 ] && [ -d "$BLOOD_HOME/share.old" ]; then
+      rm -rf "$BLOOD_HOME/share"
+      mv "$BLOOD_HOME/share.old" "$BLOOD_HOME/share"
+    fi
+    exit 1
+  fi
+
+  rm -rf "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/share.old"
 
   QUOTED_BLOOD_HOME="$(sh_single_quote "$BLOOD_HOME")"
   cat > "$BIN_DIR/blood" <<EOF
