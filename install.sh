@@ -102,7 +102,7 @@ case "$(uname -m)" in
   *) die "This installer is for arm64/aarch64 Android devices (detected: $(uname -m))." ;;
 esac
 
-for cmd in curl tar sha256sum; do
+for cmd in curl tar sha256sum mktemp; do
   command -v "$cmd" >/dev/null 2>&1 || die "Missing required tool: $cmd"
 done
 
@@ -269,13 +269,17 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     else
       rm -f "$BLOOD_HOME/blood-android-arm64"
     fi
-    if [ "$SWAPPED_STD" -eq 1 ] && [ -d "$BLOOD_HOME/std-store.old" ]; then
+    if [ "$SWAPPED_STD" -eq 1 ]; then
       rm -rf "$BLOOD_HOME/std-store"
-      mv "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/std-store"
+      if [ -d "$BLOOD_HOME/std-store.old" ]; then
+        mv "$BLOOD_HOME/std-store.old" "$BLOOD_HOME/std-store"
+      fi
     fi
-    if [ "$SWAPPED_SHARE" -eq 1 ] && [ -d "$BLOOD_HOME/share.old" ]; then
+    if [ "$SWAPPED_SHARE" -eq 1 ]; then
       rm -rf "$BLOOD_HOME/share"
-      mv "$BLOOD_HOME/share.old" "$BLOOD_HOME/share"
+      if [ -d "$BLOOD_HOME/share.old" ]; then
+        mv "$BLOOD_HOME/share.old" "$BLOOD_HOME/share"
+      fi
     fi
     exit 1
   fi
