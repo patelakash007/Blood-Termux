@@ -93,7 +93,7 @@ jobs:
             sha256sum -c blood.sha256
           )
           tar -xzf "$RUNNER_TEMP/${BLOOD_TGZ}" -C "$HOME/.blood-host"
-          rm -f "$RUNNER_TEMP/${BLOOD_TGZ}" "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt" "$RUNNER_TEMP/blood.sha256"
+          rm -f "$RUNNER_TEMP/${BLOOD_TGZ}" "$RUNNER_TEMP/blood.sha256"
           echo "$HOME/.blood-host" >> "$GITHUB_PATH"
           echo "BLOOD_STD_STORE=$HOME/.blood-host/std-store" >> "$GITHUB_ENV"
           "$HOME/.blood-host/blood" --version
@@ -298,9 +298,14 @@ jobs:
             cp -R "$SRC/skills/blood" "$EXT_STAGE/share/skill"
           fi
           for f in UPGRADE.md api-diff.txt; do
-            curl -fsSL "https://github.com/anomalyco/blood/releases/download/${TAG}/${f}" \
-              -o "$EXT_STAGE/share/migrations/${f}" 2>/dev/null || rm -f "$EXT_STAGE/share/migrations/${f}"
+            expected_sha="$(awk -v name="$f" '$2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
+            if [ -n "$expected_sha" ]; then
+              curl -fsSL "https://github.com/anomalyco/blood/releases/download/${TAG}/${f}" \
+                -o "$EXT_STAGE/share/migrations/${f}"
+              printf '%s  %s\n' "$expected_sha" "$EXT_STAGE/share/migrations/${f}" | sha256sum -c -
+            fi
           done
+          rm -f "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
           for f in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
             [ -f "$SRC/$f" ] && cp "$SRC/$f" "$EXT_STAGE/$f"
           done
