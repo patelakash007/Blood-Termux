@@ -70,10 +70,17 @@ jobs:
 
           if [ "$EVENT_NAME" = "schedule" ]; then
             ERR_OUT=""
-            if ERR_OUT="$(gh release view "$TAG" --repo "$TARGET_REPO" 2>&1)"; then
-              echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
+            if ERR_OUT="$(gh release view "$TAG" --repo "$TARGET_REPO" --json isDraft,assets --jq 'select(.isDraft == false) | .assets[] | select(.size > 0) | .name' 2>&1)"; then
+              complete=true
+              for asset in blood-android-arm64 "blood-std-src-${TAG}.tar.gz" "blood-extras-${TAG}.tar.gz" SHA256SUMS.txt; do
+                if ! printf '%s\n' "$ERR_OUT" | grep -Fx -- "$asset" >/dev/null; then complete=false; fi
+              done
+              if [ "$complete" = true ]; then
+                echo "Release $TAG is complete in $TARGET_REPO; skipping scheduled build."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Release $TAG is draft or incomplete; rebuilding to repair it."
             elif ! printf '%s\n' "$ERR_OUT" | grep -i "release not found" >/dev/null; then
               echo "ERROR: Failed to check existing release $TAG: $ERR_OUT" >&2
               exit 1
@@ -479,15 +486,15 @@ jobs:
           [ "${#assets[@]}" -gt 0 ] || { echo "ERROR: No release assets found" >&2; exit 1; }
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$REPO" --draft=true
             gh release upload "$TAG" --repo "$REPO" --clobber "${assets[@]}"
-            gh release upload "$TAG" --repo "$REPO" --clobber "$UPLOAD/SHA256SUMS.txt"
-            gh release edit "$TAG" --repo "$REPO" \
-              --title "Blood ${TAG} (Termux android-arm64)" \
-              --notes-file "$NOTES"
           else
-            gh release create "$TAG" --repo "$REPO" \
+            gh release create "$TAG" --repo "$REPO" --draft \
               --title "Blood ${TAG} (Termux android-arm64)" \
               --notes-file "$NOTES" \
               "${assets[@]}"
-            gh release upload "$TAG" --repo "$REPO" --clobber "$UPLOAD/SHA256SUMS.txt"
           fi
+          gh release upload "$TAG" --repo "$REPO" --clobber "$UPLOAD/SHA256SUMS.txt"
+          gh release edit "$TAG" --repo "$REPO" --draft=false \
+            --title "Blood ${TAG} (Termux android-arm64)" \
+            --notes-file "$NOTES"

@@ -100,6 +100,9 @@ jobs:
           done
           echo "install.sh validation smoke tests: OK"
 
+      - name: Test release interruption and recovery offline
+        run: python3 scripts/test-release.py
+
       - name: Verify --wrap parity, workflow YAML, and workflow shellcheck
         run: |
           set -euo pipefail

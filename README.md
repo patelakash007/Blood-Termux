@@ -105,6 +105,8 @@ Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`]
 
 `install.sh` then seals `std-store/` once locally on your phone so its fingerprint matches your `blood-android-arm64` binary.
 
+Releases stay draft until all assets and checksums upload successfully. The 6-hour schedule rebuilds draft or incomplete releases, and skips only completed releases. `python3 scripts/test-release.py` checks interruption and recovery offline (requires PyYAML and jq).
+
 ---
 
 ## Benchmarks (Tested on Termux)

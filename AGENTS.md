@@ -15,6 +15,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 | `.github/workflows/build-android.yml` | Every-6-hours (`0 */6 * * *` UTC) + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
 | `.github/workflows/check.yml` | Fast push/PR validation workflow (NDK API 28 & 34 `clang -Werror...`, `sh -n`, `bash -n`, `shellcheck -s sh`, installer arg smoke tests, `--wrap` parity, YAML lint, and workflow `shellcheck`) |
 | `scripts/test-{compat,install}.sh`, `tests/compat.c` | Offline regression checks for path remapping, absent libc symbols, installer rollback, and signals |
+| `scripts/test-release.py` | Offline workflow regression for incomplete releases, draft publication, and interrupted-upload recovery (Python, PyYAML, jq) |
 | `install.sh` | POSIX Termux installer with SHA-256 verification, atomic compiler/std-store/launcher swap, and optional prebuilt app install |
 | `README.md` | User-facing documentation (keep calm, plain-English, and easy to scan for Termux users) |
 | `.gitignore` | Ignores local build artifacts, staging directories, checksums, and upstream clones |
@@ -41,6 +42,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
    - Always check `sh -n install.sh`, `bash -n install.sh`, and `shellcheck -s sh install.sh`.
 5. **Keep `.github/workflows/build-android.yml` resilient:**
    - Scope top-level `permissions: contents: read` with `persist-credentials: false` on checkout, and isolate release publishing in a separate `publish-release` job (`permissions: contents: write`) that re-verifies `SHA256SUMS.txt` and uploads `SHA256SUMS.txt` last.
+   - Keep releases draft during asset replacement and publish only after the checksum upload succeeds. Scheduled builds skip only public releases with nonempty compiler, std-src, extras, and checksum assets; draft or incomplete releases are rebuilt.
    - Pass `steps.ver.outputs.*` through `env:` (never direct `${{ ... }}` interpolation in `run:`) and validate `TAG` strictly.
    - Verify the compiler **and every built app** are ARM `aarch64` ELFs using `/system/bin/linker64` with no `libc.so.6` / `ld-linux` dependency (without `pipefail` + `grep -q` SIGPIPE hazards).
    - Discover `apps/*` dynamically from `entry:` in each `package.blood` (e.g. `bsqlite` → `bsqlitecli.main`).
@@ -57,6 +59,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 sh -n install.sh
 sh scripts/test-compat.sh
 sh scripts/test-install.sh
+python3 scripts/test-release.py
 shellcheck -s sh install.sh
 clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o "$TMPDIR/compat.o" && rm -f "$TMPDIR/compat.o"
 python3 -c "import glob, yaml; [yaml.safe_load(open(p)) for p in sorted(glob.glob('.github/workflows/*.yml'))]; print('YAML ok')"
