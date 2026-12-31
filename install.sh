@@ -45,7 +45,9 @@ sh_single_quote() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] && [ -n "$2" ] || die "--version needs a tag (e.g. v0.0.28)"
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        die "--version needs a tag (e.g. v0.0.28)"
+      fi
       VERSION="$2"
       shift 2
       ;;
@@ -63,7 +65,9 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --app)
-      [ "$#" -ge 2 ] && [ -n "$2" ] || die "--app needs a name (e.g. bgrep)"
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        die "--app needs a name (e.g. bgrep)"
+      fi
       SINGLE_APP="$2"
       shift 2
       ;;
