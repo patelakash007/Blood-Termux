@@ -144,7 +144,8 @@ jobs:
             -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat \\
             -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat \\
             -Wl,--wrap=rmdir -Wl,--wrap=rename -Wl,--wrap=renameat -Wl,--wrap=readlink \\
-            -Wl,--wrap=faccessat
+            -Wl,--wrap=readlinkat -Wl,--wrap=symlinkat -Wl,--wrap=link -Wl,--wrap=linkat \\
+            -Wl,--wrap=chdir -Wl,--wrap=faccessat
           WRAP
           chmod +x "$GITHUB_WORKSPACE/shim/clang"
           echo "NDK_WRAPPER=$GITHUB_WORKSPACE/shim/clang" >> "$GITHUB_ENV"

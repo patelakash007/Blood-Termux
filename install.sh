@@ -116,8 +116,8 @@ if [ "$SKIP_SEAL" -eq 1 ] && [ "$DO_UPDATE" -eq 0 ] && [ -x "$BLOOD_HOME/blood-a
   fi
 fi
 
-if [ "$APPS_ONLY" -eq 0 ] && ! command -v clang >/dev/null 2>&1; then
-  die "clang is required. Run: pkg install clang"
+if [ "$APPS_ONLY" -eq 0 ] && [ "$SKIP_SEAL" -eq 0 ]; then
+  command -v "${BLOOD_CC:-clang}" >/dev/null 2>&1 || die "A C compiler is required for sealing. Set BLOOD_CC or run: pkg install clang"
 fi
 
 if [ "$VERSION" = "latest" ]; then
@@ -187,11 +187,11 @@ cleanup() {
   if [ "$SWAP_IN_PROGRESS" -eq 1 ]; then
     rollback_live
   fi
-  [ -n "$TMP" ] && rm -rf "$TMP"
-  [ -n "$BAK_NEW" ] && rm -f "$BAK_NEW"
-  [ -n "$APP_STAGE_NEW" ] && rm -f "$APP_STAGE_NEW"
+  if [ -n "$TMP" ]; then rm -rf "$TMP" || true; fi
+  if [ -n "$BAK_NEW" ]; then rm -f "$BAK_NEW" || true; fi
+  if [ -n "$APP_STAGE_NEW" ]; then rm -f "$APP_STAGE_NEW" || true; fi
   if [ "$STAGE_CLEANUP" -eq 1 ]; then
-    rm -rf "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/share.new"
+    rm -rf "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/share.new" || true
   fi
 }
 trap cleanup EXIT
@@ -285,16 +285,16 @@ if [ "$APPS_ONLY" -eq 0 ]; then
   fi
 
   SWAP_IN_PROGRESS=1
-  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
   SWAPPED_BIN=1
+  mv -f "$BLOOD_HOME/blood-android-arm64.new" "$BLOOD_HOME/blood-android-arm64"
 
   if [ "$SKIP_SEAL" -eq 0 ]; then
     rm -rf "$BLOOD_HOME/std-store.old"
     if [ -d "$BLOOD_HOME/std-store" ]; then
       mv "$BLOOD_HOME/std-store" "$BLOOD_HOME/std-store.old"
     fi
-    mv "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/std-store"
     SWAPPED_STD=1
+    mv "$BLOOD_HOME/std-store.new" "$BLOOD_HOME/std-store"
   fi
 
   if [ -n "$EXTRAS_NAME" ]; then
@@ -302,8 +302,8 @@ if [ "$APPS_ONLY" -eq 0 ]; then
     if [ -d "$BLOOD_HOME/share" ]; then
       mv "$BLOOD_HOME/share" "$BLOOD_HOME/share.old"
     fi
-    mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
     SWAPPED_SHARE=1
+    mv "$BLOOD_HOME/share.new" "$BLOOD_HOME/share"
   fi
 
   if ! SMOKE_OUT="$("$BLOOD_HOME/blood-android-arm64" --version 2>&1)"; then

@@ -51,6 +51,12 @@ jobs:
             rm -f "$RUNNER_TEMP/compat-api${api}.o"
           done
 
+      - name: Test path remapping and missing-symbol fallbacks
+        run: sh scripts/test-compat.sh
+
+      - name: Test installer transactions offline
+        run: sh scripts/test-install.sh
+
       - name: Check install.sh syntax, shellcheck, and argument validation
         run: |
           set -euo pipefail

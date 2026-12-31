@@ -14,6 +14,7 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 | `android-api28-compat.c` | Single-file Bionic API 28 + Termux shim linked into `blood-android-arm64` (and used as a fallback for apps that need it) |
 | `.github/workflows/build-android.yml` | Every-6-hours (`0 */6 * * *` UTC) + manual GitHub Actions workflow that builds the compiler, all `apps/*`, `std-src`, extras, checksums, and release notes |
 | `.github/workflows/check.yml` | Fast push/PR validation workflow (NDK API 28 & 34 `clang -Werror...`, `sh -n`, `bash -n`, `shellcheck -s sh`, installer arg smoke tests, `--wrap` parity, YAML lint, and workflow `shellcheck`) |
+| `scripts/test-{compat,install}.sh`, `tests/compat.c` | Offline regression checks for path remapping, absent libc symbols, installer rollback, and signals |
 | `install.sh` | POSIX Termux installer with SHA-256 verification, atomic compiler/std-store/launcher swap, and optional prebuilt app install |
 | `README.md` | User-facing documentation (keep calm, plain-English, and easy to scan for Termux users) |
 | `.gitignore` | Ignores local build artifacts, staging directories, checksums, and upstream clones |
@@ -54,6 +55,8 @@ Guidelines for contributors and coding agents working in **`Blood-Termux`**.
 
 ```sh
 sh -n install.sh
+sh scripts/test-compat.sh
+sh scripts/test-install.sh
 shellcheck -s sh install.sh
 clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o "$TMPDIR/compat.o" && rm -f "$TMPDIR/compat.o"
 python3 -c "import glob, yaml; [yaml.safe_load(open(p)) for p in sorted(glob.glob('.github/workflows/*.yml'))]; print('YAML ok')"

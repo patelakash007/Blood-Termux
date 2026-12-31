@@ -98,10 +98,10 @@ Rather than maintaining a fork of Blood, [`.github/workflows/build-android.yml`]
 
 | Difference | What the shim does |
 |---|---|
-| `/tmp` paths | Redirects `/tmp` to Termux's cached `$TMPDIR` across file/directory syscalls (`open`/`openat`, `lstat`/`fstatat`, `mkdir`/`mkdirat`, `unlink`/`unlinkat`, `rmdir`, `rename`/`renameat`, `readlink`, `faccessat`) |
+| `/tmp` paths | Redirects `/tmp` to Termux's cached `$TMPDIR` across file/directory syscalls (`open`/`openat`, `lstat`/`fstatat`, `mkdir`/`mkdirat`, `unlink`/`unlinkat`, `rmdir`, `rename`/`renameat`, `readlink`/`readlinkat`, `symlinkat`, `link`/`linkat`, `chdir`, `faccessat`) |
 | `/data` access | Falls back from `O_RDONLY` to `O_PATH` when Android blocks listing a parent directory |
 | `faccessat` flags | Strips `AT_EACCESS`/`0x200` first (preserving `AT_SYMLINK_NOFOLLOW` and other flags), then drops `AT_SYMLINK_NOFOLLOW` only if still rejected |
-| Missing API 28 symbols | Forwards `copy_file_range` and `memfd_create` to Linux syscalls; resolves `getloadavg` via `dlsym` on Android 10+ (falling back to `ENOSYS` on API 28); stubs `dlinfo` |
+| Missing API 28 symbols | Resolves `copy_file_range`, `memfd_create`, and `getloadavg` through the device libc at startup, returning `ENOSYS` when absent; stubs `dlinfo` |
 
 `install.sh` then seals `std-store/` once locally on your phone so its fingerprint matches your `blood-android-arm64` binary.
 
